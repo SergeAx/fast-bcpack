@@ -50,6 +50,7 @@ pub mod tables;
 
 pub use table_file::{Tables, TABLES_SIZE};
 
+use std::cell::RefCell;
 use std::fmt;
 
 /// The crate's version. Decoded blocks depend on it and on the tables alone,
@@ -84,6 +85,10 @@ impl From<rans::DecodeError> for Error {
 /// whose length gives the block count. BC2 needs [`Tables::with_bc2`]. Zero
 /// padding may follow the stream; a stream that runs out, or has anything
 /// else after its end, is an error. `dst` is left untouched on an error.
+///
+/// Each thread keeps its working buffer between calls (up to 8 MiB), so on
+/// a CPU with AVX2 a thread decodes a chunk no larger than one it decoded
+/// before without allocating.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     use format::Mode;
     let mode = match bc {
@@ -103,10 +108,25 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         ));
     }
     needs_bc2(mode, tables)?;
-    if decode_records(mode, src, dst, tables, &mut Vec::new()).is_none() {
+    let done = RECORDS.with_borrow_mut(|records| {
+        let done = decode_records(mode, src, dst, tables, records).is_some();
+        if records.capacity() > RETAINED_RECORDS {
+            *records = Vec::new();
+        }
+        done
+    });
+    if !done {
         dst.copy_from_slice(&decode_chunk_lanes(mode, src, dst.len() / size, tables)?.blocks);
     }
     Ok(())
+}
+
+/// The most of its working buffer a thread keeps between [`decode`] calls:
+/// records for 262,144 BC6H or BC7 blocks (4 MiB of output).
+const RETAINED_RECORDS: usize = 8 << 20;
+
+thread_local! {
+    static RECORDS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A decoded chunk in stored block order, including entropy and rebuild diagnostics.

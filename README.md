@@ -23,7 +23,7 @@ let mut blocks = vec![0u8; block_count * 16]; // 8 bytes a block for BC1 and BC4
 fast_bcpack::decode(7, &chunk, &mut blocks, &tables)?; // BC number: 1-5, 6 (BC6H) or 7
 ```
 
-`decode` writes the blocks straight into that buffer and leaves it untouched on an error.
+`decode` writes the blocks straight into that buffer and leaves it untouched on an error. Each thread keeps its working buffer between calls, up to 8 MiB, so on a CPU with AVX2 a thread decodes a chunk no larger than one it decoded before without allocating.
 
 The file has no BC2 tables. Ports keep them apart, as a rank table and a dictionary, and `with_bc2` takes them in that shape:
 

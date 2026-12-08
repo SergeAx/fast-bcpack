@@ -1,0 +1,53 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack in your README.
+//! Heap allocations of `decode`, counted per thread: synthetic streams only.
+#![cfg(target_arch = "x86_64")]
+
+use fast_bcpack::encode;
+use fast_bcpack::format::Mode;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+struct Counting;
+
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+// SAFETY: every call goes to the system allocator unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+#[test]
+fn a_warm_thread_decodes_without_allocating() {
+    // Without these the general path decodes, and it allocates.
+    let record_path = std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("bmi1")
+        && std::arch::is_x86_feature_detected!("popcnt")
+        && std::arch::is_x86_feature_detected!("lzcnt");
+    if !record_path {
+        return;
+    }
+    let t = encode::tables(1);
+    for mode in Mode::ALL {
+        let (stream, _) = encode::synthetic(mode, 9, 4096, 300, &t);
+        let mut dst = vec![0; 4096 * mode.block_bytes()];
+        let bc = mode.codec() / 4;
+        fast_bcpack::decode(bc, &stream, &mut dst, &t).unwrap();
+        let before = ALLOCATIONS.with(Cell::get);
+        fast_bcpack::decode(bc, &stream, &mut dst, &t).unwrap();
+        assert_eq!(ALLOCATIONS.with(Cell::get) - before, 0, "{mode:?}");
+    }
+}

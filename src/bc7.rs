@@ -718,15 +718,13 @@ fn assemble_complete(
     // References reach back at most 255 blocks: a 256-slot ring. While block
     // i < 255 is rebuilt, its slots past i hold the dictionary entries that
     // stand for the blocks before the chunk (entry k for block -1 - k).
-    let mut hist: Vec<State> = (0..256)
-        .map(|s| {
-            if s == 0 {
-                State::default()
-            } else {
-                t.dictionary[255 - s].0
-            }
-        })
-        .collect();
+    let mut hist: [State; 256] = std::array::from_fn(|s| {
+        if s == 0 {
+            State::default()
+        } else {
+            t.dictionary[255 - s].0
+        }
+    });
     let zero = State::default();
     let mut dict_refs = 0usize;
     for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
