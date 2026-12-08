@@ -83,7 +83,7 @@ impl From<rans::DecodeError> for Error {
 /// Unpacks `src`, a stream of BC format `bc` (1-7, 6 for BC6H), into `dst`,
 /// whose length gives the block count. BC2 needs [`Tables::with_bc2`]. Zero
 /// padding may follow the stream; a stream that runs out, or has anything
-/// else after its end, is an error.
+/// else after its end, is an error. `dst` is left untouched on an error.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     use format::Mode;
     let mode = match bc {
@@ -102,8 +102,10 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
             "the destination is not a whole number of blocks",
         ));
     }
-    let out = decode_chunk(mode, src, dst.len() / size, tables)?;
-    dst.copy_from_slice(&out.blocks);
+    needs_bc2(mode, tables)?;
+    if decode_records(mode, src, dst, tables, &mut Vec::new()).is_none() {
+        dst.copy_from_slice(&decode_chunk_lanes(mode, src, dst.len() / size, tables)?.blocks);
+    }
     Ok(())
 }
 
@@ -132,15 +134,39 @@ pub fn decode_chunk(
     blocks: usize,
     tables: &Tables,
 ) -> Result<DecodedChunk, rans::DecodeError> {
+    needs_bc2(mode, tables)?;
+    if let Some(mut out) = zeroed(blocks.checked_mul(mode.block_bytes())) {
+        if let Some((dictionary_refs, consumed, cycles)) =
+            decode_records(mode, chunk, &mut out, tables, &mut Vec::new())
+        {
+            return Ok(DecodedChunk {
+                blocks: out,
+                dictionary_refs,
+                unfitted_blocks: 0,
+                consumed,
+                cycles,
+            });
+        }
+    }
+    decode_chunk_lanes(mode, chunk, blocks, tables)
+}
+
+fn needs_bc2(mode: format::Mode, tables: &Tables) -> Result<(), rans::DecodeError> {
     if mode == format::Mode::Bc2 && tables.bc2.is_none() {
         return Err(rans::DecodeError::Invalid(
             "BC2 needs its tables (Tables::with_bc2)".into(),
         ));
     }
-    match decode_chunk_records(mode, chunk, blocks, tables) {
-        Some(done) => Ok(done),
-        None => decode_chunk_lanes(mode, chunk, blocks, tables),
-    }
+    Ok(())
+}
+
+/// `len` zero bytes, if they can be had.
+fn zeroed(len: Option<usize>) -> Option<Vec<u8>> {
+    let len = len?;
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).ok()?;
+    v.resize(len, 0);
+    Some(v)
 }
 
 fn decode_chunk_lanes(
@@ -194,56 +220,36 @@ fn decode_chunk_lanes(
 }
 
 /// [`decode_chunk`] through one record per block, where the lane decoder can
-/// give them; `None` sends the chunk down the general path, which also
-/// reports every error.
-fn decode_chunk_records(
+/// give them, into `out` (whole blocks): the dictionary references, the
+/// bytes consumed and the clocks. `None`, with `out` untouched, sends the
+/// chunk down the general path, which also reports every error.
+fn decode_records(
     mode: format::Mode,
     chunk: &[u8],
-    blocks: usize,
+    out: &mut [u8],
     t: &Tables,
-) -> Option<DecodedChunk> {
+    records: &mut Vec<u8>,
+) -> Option<(usize, usize, u64)> {
     use format::Mode;
-    let mut records = Vec::new();
     let (consumed, cycles) = rans::decode_records(
         chunk,
         mode.alphabet_bits(),
-        blocks,
+        out.len() / mode.block_bytes(),
         mode.symbols_per_block(),
-        &mut records,
+        records,
     )?;
-    let (blocks, dictionary_refs) = match mode {
-        Mode::Bc1 => {
-            let r = bc1::assemble_records(&records, blocks, &t.window, &t.quads, &t.history);
-            if r.unfitted_blocks != 0 {
-                return None;
-            }
-            (r.blocks, r.prestart_refs)
-        }
-        Mode::Bc2 => {
-            let r = bc2::assemble_records(&records, blocks, t.bc2.as_ref()?);
-            (r.blocks, r.dictionary_refs)
-        }
-        Mode::Bc7 => {
-            let r = bc7::assemble_records(&records, blocks, &t.bc7)?;
-            (r.blocks, r.dictionary_refs)
-        }
-        Mode::Bc6h => {
-            let r = bc6h::assemble_records(&records, blocks, &t.bc6h)?;
-            (r.blocks, r.dictionary_refs)
-        }
+    let records = records.as_slice();
+    let dictionary_refs = match mode {
+        Mode::Bc1 => bc1::assemble_records(records, out, &t.window, &t.quads, &t.history)?,
+        Mode::Bc2 => bc2::assemble_records(records, out, t.bc2.as_ref()?),
+        Mode::Bc7 => bc7::assemble_records(records, out, &t.bc7)?,
+        Mode::Bc6h => bc6h::assemble_records(records, out, &t.bc6h)?,
         mode => {
             let k = bcn_slot(mode);
-            let r = bcn::assemble_records(&records, blocks, &t.bcn[k], t.packed[k].as_ref()?)?;
-            (r.blocks, r.dictionary_refs)
+            bcn::assemble_records(records, out, &t.bcn[k], t.packed[k].as_ref()?)
         }
     };
-    Some(DecodedChunk {
-        blocks,
-        dictionary_refs,
-        unfitted_blocks: 0,
-        consumed,
-        cycles,
-    })
+    Some((dictionary_refs, consumed, cycles))
 }
 
 #[cfg(test)]
@@ -271,19 +277,17 @@ mod tests {
                 inputs.push(padded);
                 for input in &inputs {
                     let lanes = decode_chunk_lanes(mode, input, blocks, t);
-                    let Some(fast) = decode_chunk_records(mode, input, blocks, t) else {
+                    let mut out = vec![0; blocks * mode.block_bytes()];
+                    let Some((dictionary_refs, consumed, cycles)) =
+                        decode_records(mode, input, &mut out, t, &mut Vec::new())
+                    else {
+                        assert!(out.iter().all(|&b| b == 0), "{mode:?}: a refusal wrote");
                         continue;
                     };
                     taken += 1;
                     let lanes = lanes.expect("the record path takes only chunks that decode");
                     assert_eq!(
-                        (
-                            fast.blocks,
-                            fast.dictionary_refs,
-                            fast.unfitted_blocks,
-                            fast.consumed,
-                            fast.cycles
-                        ),
+                        (out, dictionary_refs, 0, consumed, cycles),
                         (
                             lanes.blocks,
                             lanes.dictionary_refs,

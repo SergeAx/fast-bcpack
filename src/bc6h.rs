@@ -113,32 +113,88 @@ pub fn assemble(lanes: &LaneOutput, tables: &Tables) -> Result<Rebuilt, DecodeEr
             return Err(invalid(format!("BC6H lane {lane} symbol out of range")));
         }
     }
-    rebuild(
-        lanes.target / 2,
+    let len = (lanes.target / 2)
+        .checked_mul(16)
+        .ok_or_else(|| invalid("BC6H output overflow"))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| invalid("BC6H allocation failed"))?;
+    out.resize(len, 0);
+    let dictionary_refs = rebuild(
+        &mut out,
         |i| std::array::from_fn(|k| lanes.lane(k / 2)[2 * i + k % 2] as u8),
         tables,
-    )
+    )?;
+    Ok(Rebuilt {
+        blocks: out,
+        dictionary_refs,
+    })
 }
 
 /// [`assemble`] from one 32-byte record per block, lane `l`'s two symbols at
-/// `2l` and `2l + 1`; `None` where [`assemble`] fails.
-pub(crate) fn assemble_records(records: &[u8], blocks: usize, tables: &Tables) -> Option<Rebuilt> {
-    let records = &records.as_chunks::<32>().0[..blocks];
-    rebuild(blocks, |i| records[i], tables).ok()
+/// `2l` and `2l + 1`, into `out`: the dictionary references, or `None`, with
+/// `out` untouched, where [`assemble`] fails.
+pub(crate) fn assemble_records(records: &[u8], out: &mut [u8], tables: &Tables) -> Option<usize> {
+    let records = &records.as_chunks::<32>().0[..out.len() / 16];
+    let known = known(tables);
+    // References reach back at most 255 blocks, so only the first 255 can reach a preset.
+    let (head, tail) = records.split_at(records.len().min(255));
+    for (i, r) in head.iter().enumerate() {
+        check(i, r, &known).ok()?;
+    }
+    if !tail.iter().all(defined) {
+        return None;
+    }
+    rebuild(out, |i| records[i], tables).ok()
 }
 
+fn defined(r: &[u8; 32]) -> bool {
+    r[30] < 14 && r[31] < 32
+}
+
+/// Per preset, whether the tables have its endpoints and its indices.
+fn known(tables: &Tables) -> [[bool; 2]; 256] {
+    std::array::from_fn(|k| [tables.endpoints[k].is_some(), tables.indices[k].is_some()])
+}
+
+/// Block `i`'s mode, partition and endpoint and index references, if its
+/// control is defined and every preset it reaches is known.
+fn check(
+    i: usize,
+    r: &[u8; 32],
+    known: &[[bool; 2]; 256],
+) -> Result<(u8, u8, usize, usize), DecodeError> {
+    let (mode, part) = (r[30], r[31]);
+    if !defined(r) {
+        let code = u16::from(mode) | u16::from(part) << 5;
+        return Err(invalid(format!(
+            "BC6H undefined control {code} at block {i}"
+        )));
+    }
+    // One-region modes have no partition; the SDK decoder ignores the field.
+    let part = if mode >= 10 { 0 } else { part };
+    let (ep, ix) = format::references(
+        format::interleave(r[0].into(), r[1].into()),
+        format::interleave(r[2].into(), r[3].into()),
+    );
+    for (k, (reference, what)) in [(ep, "endpoint"), (ix, "index")].into_iter().enumerate() {
+        if reference > i && !known[reference - i][k] {
+            let slot = reference - i;
+            return Err(invalid(format!(
+                "BC6H {what} preset {slot} unavailable at block {i}"
+            )));
+        }
+    }
+    Ok((mode, part, ep, ix))
+}
+
+/// Rebuilds `out.len() / 16` blocks into `out`, returning the dictionary
+/// references.
 fn rebuild(
-    blocks: usize,
+    out: &mut [u8],
     record: impl Fn(usize) -> [u8; 32],
     tables: &Tables,
-) -> Result<Rebuilt, DecodeError> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(
-        blocks
-            .checked_mul(16)
-            .ok_or_else(|| invalid("BC6H output overflow"))?,
-    )
-    .map_err(|_| invalid("BC6H allocation failed"))?;
+) -> Result<usize, DecodeError> {
     // Slot s > 0 holds preset 256 - s, which stands for block s - 256, until
     // block s takes the slot.
     let mut ring = [Predictors::default(); 256];
@@ -150,35 +206,12 @@ fn rebuild(
             slot.indices = (0..16).fold(0, |acc, p| acc | (x[p] as u64 & 15) << (4 * p));
         }
     }
-    let known: [[bool; 2]; 256] =
-        std::array::from_fn(|k| [tables.endpoints[k].is_some(), tables.indices[k].is_some()]);
+    let known = known(tables);
     let mut dictionary_refs = 0;
-    for i in 0..blocks {
+    for (i, o) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
         let r = record(i);
-        let (mode, part) = (r[30], r[31]);
-        if mode >= 14 || part >= 32 {
-            let code = u16::from(mode) | u16::from(part) << 5;
-            return Err(invalid(format!(
-                "BC6H undefined control {code} at block {i}"
-            )));
-        }
-        // One-region modes have no partition; the SDK decoder ignores the field.
-        let part = if mode >= 10 { 0 } else { part };
-        let (ep, ix) = format::references(
-            format::interleave(r[0].into(), r[1].into()),
-            format::interleave(r[2].into(), r[3].into()),
-        );
-        for (k, (reference, what)) in [(ep, "endpoint"), (ix, "index")].into_iter().enumerate() {
-            if reference > i {
-                dictionary_refs += 1;
-                let slot = reference - i;
-                if !known[slot][k] {
-                    return Err(invalid(format!(
-                        "BC6H {what} preset {slot} unavailable at block {i}"
-                    )));
-                }
-            }
-        }
+        let (mode, part, ep, ix) = check(i, &r, &known)?;
+        dictionary_refs += usize::from(ep > i) + usize::from(ix > i);
         let fetch = |r: usize| {
             if r == 0 {
                 Predictors::default()
@@ -189,13 +222,10 @@ fn rebuild(
         let (endpoints, word) = STEPS[usize::from(mode)](&fetch(ep).endpoints, &r, part);
         let indices = add_indices(fetch(ix).indices, &r, mode >= 10);
         let word = word | index_bits(indices, mode >= 10, part);
-        out.extend_from_slice(&word.to_le_bytes());
+        *o = word.to_le_bytes();
         ring[i & 255] = Predictors { endpoints, indices };
     }
-    Ok(Rebuilt {
-        blocks: out,
-        dictionary_refs,
-    })
+    Ok(dictionary_refs)
 }
 
 /// A block's predictors as [`rebuild`] keeps them: the endpoints channel by

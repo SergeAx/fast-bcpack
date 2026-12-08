@@ -452,14 +452,9 @@ pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
 }
 
 /// [`assemble`] from one record per block (see `rans::decode_records`), each
-/// half-block held as one word; `None` unless every table value is known, so
-/// that no block can be unfitted.
-pub(crate) fn assemble_records(
-    records: &[u8],
-    blocks: usize,
-    t: &Tables,
-    p: &Packed,
-) -> Option<Rebuilt> {
+/// half-block held as one word, into `out`: the dictionary references. The
+/// caller has every table value known (`p`), so that no block can be unfitted.
+pub(crate) fn assemble_records(records: &[u8], out: &mut [u8], t: &Tables, p: &Packed) -> usize {
     let refs = |r: &[u8; 24]| {
         format::references(
             format::interleave(r[0].into(), r[1].into()),
@@ -467,10 +462,11 @@ pub(crate) fn assemble_records(
         )
     };
     let endpoints = |e0: u8, e1: u8| u64::from(zigzag(e0)) | u64::from(zigzag(e1)) << 8;
-    Some(match t.layout.mode {
+    let blocks = out.len() / t.layout.mode.block_bytes();
+    match t.layout.mode {
         Mode::Bc4 => {
             let records = &records.as_chunks::<12>().0[..blocks];
-            rebuild(blocks, [ALPHA], &p.dictionary, |i| {
+            rebuild(out, [ALPHA], &p.dictionary, |i| {
                 let r = &records[i];
                 let alpha = endpoints(r[2], r[3]) | p.pairs(r, 4);
                 (format::references(r[0], r[1]), [alpha])
@@ -478,7 +474,7 @@ pub(crate) fn assemble_records(
         }
         Mode::Bc5 => {
             let records = &records.as_chunks::<24>().0[..blocks];
-            rebuild(blocks, [ALPHA; 2], &p.dictionary, |i| {
+            rebuild(out, [ALPHA; 2], &p.dictionary, |i| {
                 let r = &records[i];
                 let red = endpoints(r[4], r[5]) | p.pairs(r, 8);
                 let green = endpoints(r[6], r[7]) | p.pairs(r, 16);
@@ -487,7 +483,7 @@ pub(crate) fn assemble_records(
         }
         _ => {
             let records = &records.as_chunks::<24>().0[..blocks];
-            rebuild(blocks, [ALPHA, COLOUR], &p.dictionary, |i| {
+            rebuild(out, [ALPHA, COLOUR], &p.dictionary, |i| {
                 let r = &records[i];
                 let alpha = endpoints(r[4], r[5]) | p.pairs(r, 6);
                 let c = |o: usize| {
@@ -503,7 +499,7 @@ pub(crate) fn assemble_records(
                 (refs(r), [alpha, colour])
             })
         }
-    })
+    }
 }
 
 pub(crate) struct Packed {
@@ -617,13 +613,14 @@ fn pack_words(layout: &Layout, st: &State) -> [u64; 2] {
     }
 }
 
+/// Rebuilds the blocks of `out`, `8 * H` bytes each, returning the dictionary
+/// references.
 pub(crate) fn rebuild<const H: usize>(
-    n: usize,
+    out: &mut [u8],
     halves: [Half; H],
     dictionary: &[[u64; 2]],
     block: impl Fn(usize) -> ((usize, usize), [u64; H]),
-) -> Rebuilt {
-    let mut out = vec![0u8; n * 8 * H];
+) -> usize {
     // As in BC7: slot s > 0 holds dictionary entry 255 - s, which stands for
     // block s - 256, until block s takes the slot.
     let mut ring: [[u64; H]; 256] = std::array::from_fn(|s| {
@@ -652,11 +649,7 @@ pub(crate) fn rebuild<const H: usize>(
         }
         ring[i & 255] = st;
     }
-    Rebuilt {
-        blocks: out,
-        unfitted_blocks: 0,
-        dictionary_refs: dict_refs,
-    }
+    dict_refs
 }
 
 /// Decode the lane symbols of a BC3, BC4 or BC5 chunk whose unpacked size is

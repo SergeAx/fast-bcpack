@@ -138,28 +138,34 @@ pub fn assemble(
 ) -> Bc1Output {
     let lane: [&[u16]; 12] = std::array::from_fn(|l| lanes.lane(l));
     let record = |i: usize| std::array::from_fn(|l| lane[l][i] as u8);
-    if complete(window, quads, history) {
-        assemble_tracked::<false>(lanes.target, record, window, quads, history)
+    let mut out = vec![0u8; lanes.target * 8];
+    let (unfitted_blocks, prestart_refs) = if complete(window, quads, history) {
+        assemble_tracked::<false>(&mut out, record, window, quads, history)
     } else {
-        assemble_tracked::<true>(lanes.target, record, window, quads, history)
+        assemble_tracked::<true>(&mut out, record, window, quads, history)
+    };
+    Bc1Output {
+        blocks: out,
+        unfitted_blocks,
+        prestart_refs,
     }
 }
 
 /// [`assemble_with_history`] from one 12-byte record per block, lane `l`'s
-/// symbol at `l`.
+/// symbol at `l`, into `out`: the references before block 0, or `None`, with
+/// `out` untouched, unless every table entry is known.
 pub(crate) fn assemble_records(
     records: &[u8],
-    blocks: usize,
+    out: &mut [u8],
     window: &Window,
     quads: &QuadTable,
     history: &IndexHistory,
-) -> Bc1Output {
-    let records = &records.as_chunks::<12>().0[..blocks];
-    if complete(window, quads, history) {
-        assemble_tracked::<false>(blocks, |i| records[i], window, quads, history)
-    } else {
-        assemble_tracked::<true>(blocks, |i| records[i], window, quads, history)
+) -> Option<usize> {
+    if !complete(window, quads, history) {
+        return None;
     }
+    let records = &records.as_chunks::<12>().0[..out.len() / 8];
+    Some(assemble_tracked::<false>(out, |i| records[i], window, quads, history).1)
 }
 
 /// Whether every table entry is known, so that no block can be unfitted.
@@ -183,16 +189,16 @@ fn pack_endpoints(e: &[u8; 6]) -> u32 {
     })
 }
 
-/// [`assemble_with_history`] for `n` blocks, block `i`'s symbols (the low
-/// byte is all that counts) from `record(i)`; counts blocks that depend on
-/// unknown table entries only if `TRACK`.
+/// [`assemble_with_history`] into `out`, block `i`'s symbols (the low byte
+/// is all that counts) from `record(i)`: the blocks that depend on unknown
+/// table entries (counted only if `TRACK`) and the references before block 0.
 fn assemble_tracked<const TRACK: bool>(
-    n: usize,
+    out: &mut [u8],
     record: impl Fn(usize) -> [u8; 12],
     window: &Window,
     quads: &QuadTable,
     history: &IndexHistory,
-) -> Bc1Output {
+) -> (usize, usize) {
     // References reach back at most 255 blocks: a 256-slot ring. While block
     // i < 256 is decoded, the slots past it hold what stands for the blocks
     // before the chunk: the window's endpoints and the history's index lines.
@@ -200,7 +206,6 @@ fn assemble_tracked<const TRACK: bool>(
     let mut lines = history.lines;
     let mut endpoint_tainted: [bool; 256] = std::array::from_fn(|s| !window.fitted[s]);
     let mut index_tainted: [bool; 256] = std::array::from_fn(|s| !history.known[s]);
-    let mut out = vec![0u8; n * 8];
     let mut unfitted = 0usize;
     let mut prestart = 0usize;
     for (i, o) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
@@ -230,11 +235,7 @@ fn assemble_tracked<const TRACK: bool>(
         }
         *o = (u64::from(e) | u64::from(lines_to_codes(line)) << 32).to_le_bytes();
     }
-    Bc1Output {
-        blocks: out,
-        unfitted_blocks: unfitted,
-        prestart_refs: prestart,
-    }
+    (unfitted, prestart)
 }
 
 /// The endpoint residuals of a record, lanes 2-7, as an endpoint word: all

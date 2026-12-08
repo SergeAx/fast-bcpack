@@ -584,25 +584,33 @@ pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
     if dictionary_complete(t) {
         let lane: [&[u16]; 16] = std::array::from_fn(|l| lanes.lane(l));
         let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2]);
-        if let Some(r) = assemble_complete(lanes.target / 2, record, t) {
-            return r;
+        let mut out = vec![0u8; lanes.target / 2 * 16];
+        if let Some(dictionary_refs) = assemble_complete(&mut out, record, t) {
+            return Rebuilt {
+                blocks: out,
+                unfitted_blocks: 0,
+                dictionary_refs,
+                unknown_controls: 0,
+            };
         }
     }
     assemble_tracked(lanes, t)
 }
 
 /// [`assemble`] from one 32-byte record per block, lane `l`'s two symbols at
-/// `2l` and `2l + 1`; `None` where [`assemble`] would count an unknown or
-/// unfitted block, or the control has its reserved bit set.
-pub(crate) fn assemble_records(records: &[u8], blocks: usize, t: &Tables) -> Option<Rebuilt> {
+/// `2l` and `2l + 1`, into `out`: the dictionary references, or `None`, with
+/// `out` untouched, where [`assemble`] would count an unknown or unfitted
+/// block, or the control has its reserved bit set.
+pub(crate) fn assemble_records(records: &[u8], out: &mut [u8], t: &Tables) -> Option<usize> {
     if !dictionary_complete(t) {
         return None;
     }
-    let records = &records.as_chunks::<32>().0[..blocks];
-    if records.iter().any(|r| r[31] & 16 != 0) {
+    let records = &records.as_chunks::<32>().0[..out.len() / 16];
+    let unknown = |r: &[u8; 32]| t.control[control_code(r[30].into(), r[31].into())].is_none();
+    if records.iter().any(|r| r[31] & 16 != 0 || unknown(r)) {
         return None;
     }
-    assemble_complete(blocks, |i| records[i].map(u16::from), t)
+    assemble_complete(out, |i| records[i].map(u16::from), t)
 }
 
 /// Whether every value of every dictionary entry is known: then no block can
@@ -699,11 +707,14 @@ const fn index_residual(code: i32, bits: usize) -> u16 {
     ((code >> 1 ^ -(code & 1)) << (4 - bits) & 0xf) as u16
 }
 
-/// [`assemble_tracked`] for a complete dictionary, block `i`'s symbols from
-/// `record(i)` (lane `l`'s at `2l` and `2l + 1`); `None` at the first block
-/// whose control is unknown.
-fn assemble_complete(n: usize, record: impl Fn(usize) -> [u16; 32], t: &Tables) -> Option<Rebuilt> {
-    let mut out = vec![0u8; n * 16];
+/// [`assemble_tracked`] for a complete dictionary into `out`, block `i`'s
+/// symbols from `record(i)` (lane `l`'s at `2l` and `2l + 1`): the dictionary
+/// references, or `None` at the first block whose control is unknown.
+fn assemble_complete(
+    out: &mut [u8],
+    record: impl Fn(usize) -> [u16; 32],
+    t: &Tables,
+) -> Option<usize> {
     // References reach back at most 255 blocks: a 256-slot ring. While block
     // i < 255 is rebuilt, its slots past i hold the dictionary entries that
     // stand for the blocks before the chunk (entry k for block -1 - k).
@@ -775,12 +786,7 @@ fn assemble_complete(n: usize, record: impl Fn(usize) -> [u16; 32], t: &Tables) 
         pack(c, &st, block);
         hist[i & 255] = st;
     }
-    Some(Rebuilt {
-        blocks: out,
-        unfitted_blocks: 0,
-        dictionary_refs: dict_refs,
-        unknown_controls: 0,
-    })
+    Some(dict_refs)
 }
 
 /// [`assemble`], tracking which blocks depend on unknown table values.
@@ -992,7 +998,7 @@ mod tests {
             unknown.symbols[15 * target + 2 * (blocks - 1) + 1] = (free >> 5) as u16;
             let lane: [&[u16]; 16] = std::array::from_fn(|l| unknown.lane(l));
             let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2]);
-            assert!(assemble_complete(blocks, record, t).is_none());
+            assert!(assemble_complete(&mut vec![0; blocks * 16], record, t).is_none());
             assert_eq!(
                 assemble(&unknown, t).blocks,
                 assemble_tracked(&unknown, t).blocks

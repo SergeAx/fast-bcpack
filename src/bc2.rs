@@ -160,10 +160,10 @@ const ALPHA: Half = Half {
 };
 
 /// [`assemble`] from one record per block (see `rans::decode_records`), each
-/// half-block held as one word.
-pub(crate) fn assemble_records(records: &[u8], blocks: usize, t: &Tables) -> Rebuilt {
-    let records = &records.as_chunks::<30>().0[..blocks];
-    bcn::rebuild(blocks, [ALPHA, COLOUR], &t.words, |i| {
+/// half-block held as one word, into `out`: the dictionary references.
+pub(crate) fn assemble_records(records: &[u8], out: &mut [u8], t: &Tables) -> usize {
+    let records = &records.as_chunks::<30>().0[..out.len() / 16];
+    bcn::rebuild(out, [ALPHA, COLOUR], &t.words, |i| {
         let r = &records[i];
         let refs = format::references(
             format::interleave(r[0].into(), r[1].into()),
