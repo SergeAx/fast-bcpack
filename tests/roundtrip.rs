@@ -94,6 +94,14 @@ fn compare_decoders(data: &[u8], bits: &[u8], target: usize) -> Result<(), Decod
         bits.len(),
         data.len()
     );
+    let simd = rans::decode_lanes_simd(data, bits, target);
+    assert_eq!(
+        simd,
+        reference,
+        "SIMD: {} lanes, {target} symbols, {} bytes",
+        bits.len(),
+        data.len()
+    );
     reference.map(|_| ())
 }
 

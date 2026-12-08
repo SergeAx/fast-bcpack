@@ -29,6 +29,9 @@ use crate::tables::{BASE_TABLE, FREQ_TABLE, RF_TABLE, RN_TABLE, RS_TABLE};
 use std::fmt;
 use std::sync::OnceLock;
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
 /// rANS lower bound (`MDU_RANS_LOWER_LIMIT`).
 pub const L: u32 = 1 << 24;
 /// Bytes the feeder hands to the lanes per clock (`MDU_RANS_FEED_WINDOW`).
@@ -1131,6 +1134,23 @@ fn transition(i: usize, ln: &mut FastLane, x: u32) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// [`decode_lanes_fast`] with the lanes in AVX2 vectors where the CPU has
+/// them; same output and errors.
+pub fn decode_lanes_simd(
+    data: &[u8],
+    alphabet_bits: &[u8],
+    target: usize,
+) -> Result<LaneOutput, DecodeError> {
+    #[cfg(target_arch = "x86_64")]
+    if avx2::available() {
+        // SAFETY: the CPU has the features `avx2::decode` is built for.
+        if let Some(out) = unsafe { avx2::decode(data, alphabet_bits, target) } {
+            return Ok(out);
+        }
+    }
+    decode_lanes_fast(data, alphabet_bits, target)
+}
+
 /// Decode lanes from a byte slice and check that everything after the last
 /// consumed byte is zero padding.
 pub fn decode_slice(
@@ -1138,7 +1158,7 @@ pub fn decode_slice(
     alphabet_bits: &[u8],
     target: usize,
 ) -> Result<LaneOutput, DecodeError> {
-    let out = decode_lanes_fast(data, alphabet_bits, target)?;
+    let out = decode_lanes_simd(data, alphabet_bits, target)?;
     if data[out.consumed..].iter().any(|&b| b != 0) {
         return Err(DecodeError::TrailingData {
             consumed: out.consumed,
