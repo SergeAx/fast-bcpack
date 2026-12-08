@@ -123,7 +123,7 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
 
 /// The most of its working buffer a thread keeps between [`decode`] calls:
 /// records for 262,144 BC6H or BC7 blocks (4 MiB of output).
-const RETAINED_RECORDS: usize = 8 << 20;
+const RETAINED_RECORDS: usize = (8 << 20) + rans::RECORD_SLACK;
 
 thread_local! {
     static RECORDS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };

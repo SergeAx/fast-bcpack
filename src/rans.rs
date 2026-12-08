@@ -34,6 +34,9 @@ use std::sync::OnceLock;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 
+/// Room past the records for the whole-vector stores of the last one.
+pub(crate) const RECORD_SLACK: usize = 32;
+
 /// rANS lower bound (`MDU_RANS_LOWER_LIMIT`).
 pub const L: u32 = 1 << 24;
 /// Bytes the feeder hands to the lanes per clock (`MDU_RANS_FEED_WINDOW`).

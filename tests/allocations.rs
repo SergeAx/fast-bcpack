@@ -41,13 +41,22 @@ fn a_warm_thread_decodes_without_allocating() {
         return;
     }
     let t = encode::tables(1);
-    for mode in Mode::ALL {
-        let (stream, _) = encode::synthetic(mode, 9, 4096, 300, &t);
-        let mut dst = vec![0; 4096 * mode.block_bytes()];
+    let largest_kept = (Mode::Bc7, 262_144);
+    for (mode, blocks) in Mode::ALL
+        .map(|m| (m, 4096))
+        .into_iter()
+        .chain([largest_kept])
+    {
+        let (stream, _) = encode::synthetic(mode, 9, blocks, 300, &t);
+        let mut dst = vec![0; blocks * mode.block_bytes()];
         let bc = mode.codec() / 4;
         fast_bcpack::decode(bc, &stream, &mut dst, &t).unwrap();
         let before = ALLOCATIONS.with(Cell::get);
         fast_bcpack::decode(bc, &stream, &mut dst, &t).unwrap();
-        assert_eq!(ALLOCATIONS.with(Cell::get) - before, 0, "{mode:?}");
+        assert_eq!(
+            ALLOCATIONS.with(Cell::get) - before,
+            0,
+            "{mode:?}, {blocks} blocks"
+        );
     }
 }

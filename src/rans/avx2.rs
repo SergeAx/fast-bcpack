@@ -21,7 +21,7 @@
 
 use super::{
     is_legal_end_state, model, LaneOutput, LaneStats, DRAIN, FEED_WINDOW, HDR0, HDR1, HDR2, IDLE,
-    L, MAX_LANES, PROC,
+    L, MAX_LANES, PROC, RECORD_SLACK,
 };
 use std::arch::x86_64::*;
 use std::sync::OnceLock;
@@ -700,9 +700,6 @@ pub unsafe fn decode(data: &[u8], alphabet_bits: &[u8], target: usize) -> Option
         stats,
     })
 }
-
-/// Room past the records for the whole-vector stores of the last one.
-pub const RECORD_SLACK: usize = 32;
 
 /// The lanes of a chunk of `blocks` blocks, `per` symbols a lane each, as one
 /// record per block: lane `l`'s symbols at `per * l` (and `per * l + 1`) of
