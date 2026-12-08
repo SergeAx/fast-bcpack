@@ -550,14 +550,14 @@ fn zigzag(v: u8) -> u8 {
 /// A half-block as one word: its endpoint fields in the low bits, then one
 /// field per pixel position.
 #[derive(Clone, Copy)]
-struct Half {
-    endpoints: u64,
+pub(crate) struct Half {
+    pub(crate) endpoints: u64,
     /// The top bit of each field: a field-wise add keeps its carries below them.
-    tops: u64,
-    ones: u64,
-    mids: u64,
+    pub(crate) tops: u64,
+    pub(crate) ones: u64,
+    pub(crate) mids: u64,
     /// Bits that differ between the state and the stored endpoints.
-    flip: u64,
+    pub(crate) flip: u64,
 }
 
 const ALPHA: Half = Half {
@@ -569,7 +569,7 @@ const ALPHA: Half = Half {
 };
 
 /// Endpoints as stored, `c0 | c1 << 16`, then 2-bit positions.
-const COLOUR: Half = Half {
+pub(crate) const COLOUR: Half = Half {
     endpoints: 0xffff_ffff,
     tops: 0xaaaa_aaaa_8410_8410,
     ones: 0x5555_5555_0000_0000,
@@ -617,7 +617,7 @@ fn pack_words(layout: &Layout, st: &State) -> [u64; 2] {
     }
 }
 
-fn rebuild<const H: usize>(
+pub(crate) fn rebuild<const H: usize>(
     n: usize,
     halves: [Half; H],
     dictionary: &[[u64; 2]],

@@ -61,7 +61,7 @@ fn decode_checks_its_arguments() {
 
 #[test]
 fn decode_accepts_zero_padding_only() {
-    let tables = Tables::parse(&encode::synthetic_tables(4)).unwrap();
+    let tables = encode::tables(4);
     for mode in Mode::ALL {
         let bc = mode.name()[2..3].parse().unwrap();
         let (stream, _) = encode::synthetic(mode, 4, 300, 64, &tables);

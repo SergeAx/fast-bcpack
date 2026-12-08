@@ -216,8 +216,8 @@ fn bc7_dictionary_multiset_not_unfitted() {
 
 #[test]
 fn synthetic_streams_round_trip() {
-    let t = fast_bcpack::Tables::parse(&fast_bcpack::encode::synthetic_tables(6)).unwrap();
-    for (k, mode) in [Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7]
+    let t = fast_bcpack::encode::tables(6);
+    for (k, mode) in [Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7, Mode::Bc2]
         .into_iter()
         .enumerate()
     {
@@ -238,6 +238,8 @@ fn synthetic_streams_round_trip() {
                 let r = bc7::assemble(&expected, &t.bc7);
                 assert_eq!(r.unknown_controls, 0);
                 r.blocks
+            } else if mode == Mode::Bc2 {
+                fast_bcpack::bc2::assemble(&expected, t.bc2.as_ref().unwrap()).blocks
             } else {
                 bcn::assemble(&expected, &t.bcn[k]).blocks
             };

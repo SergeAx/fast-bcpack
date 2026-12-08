@@ -6,7 +6,7 @@
 //! Decode speed on synthetic chunks (no game data): `cargo run --release --example synth_bench`.
 //! Prints, per format and chunk size, the lanes alone and the whole chunk decode, best of several.
 use fast_bcpack::format::Mode;
-use fast_bcpack::{decode_chunk, encode, Tables};
+use fast_bcpack::{decode_chunk, encode};
 use std::time::Instant;
 
 fn best(mut f: impl FnMut(), secs: f64) -> f64 {
@@ -20,15 +20,8 @@ fn best(mut f: impl FnMut(), secs: f64) -> f64 {
 }
 
 fn main() {
-    let tables = Tables::parse(&encode::synthetic_tables(1)).unwrap();
-    for mode in [
-        Mode::Bc1,
-        Mode::Bc3,
-        Mode::Bc4,
-        Mode::Bc5,
-        Mode::Bc6h,
-        Mode::Bc7,
-    ] {
+    let tables = encode::tables(1);
+    for mode in Mode::ALL {
         for blocks in [4_096usize, 16_384, 65_536, 524_288] {
             let stream = encode::synthetic(mode, 7, blocks, 4096, &tables).0;
             let out = (blocks * mode.block_bytes()) as f64 / 1e6;
@@ -67,15 +60,8 @@ mod tests {
 
     #[test]
     fn benchmark_inputs_satisfy_strict_decoding() {
-        let tables = Tables::parse(&encode::synthetic_tables(1)).unwrap();
-        for mode in [
-            Mode::Bc1,
-            Mode::Bc3,
-            Mode::Bc4,
-            Mode::Bc5,
-            Mode::Bc6h,
-            Mode::Bc7,
-        ] {
+        let tables = encode::tables(1);
+        for mode in Mode::ALL {
             for blocks in [1, 512, 4096] {
                 let stream = encode::synthetic(mode, 7, blocks, 4096, &tables).0;
                 let out = decode_chunk(mode, &stream, blocks, &tables).unwrap();

@@ -4,7 +4,7 @@
 //! The format's constant tables as one file, `bcpack-tables.bin`, the way the
 //! ports that decode BCPack (larp, Darner) already ship them.
 
-use crate::{bc1, bc6h, bc7, bcn, tables::FREQ_TABLE, Error};
+use crate::{bc1, bc2, bc6h, bc7, bcn, tables::FREQ_TABLE, Error};
 use std::array::from_fn;
 
 const MODELS: usize = 128;
@@ -36,6 +36,8 @@ pub struct Tables {
     pub bc6h: bc6h::Tables,
     #[doc(hidden)]
     pub bc7: bc7::Tables,
+    #[doc(hidden)]
+    pub bc2: Option<bc2::Tables>,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -203,6 +205,20 @@ impl Tables {
             packed,
             bc6h,
             bc7,
+            bc2: None,
         })
+    }
+
+    /// Adds BC2's rank table and dictionary, which the table file lacks, in
+    /// the shape ports keep them: quadrant rank -> position residuals of TL,
+    /// TR, BL, BR; entries of 16 alpha values held 8 below the stored ones,
+    /// R0 G0 B0 R1 G1 B1, and 16 colour line positions.
+    pub fn with_bc2(
+        mut self,
+        rank: &bc2::Rank,
+        dictionary: &bc2::Dictionary,
+    ) -> Result<Tables, Error> {
+        self.bc2 = Some(bc2::Tables::new(rank, dictionary)?);
+        Ok(self)
     }
 }

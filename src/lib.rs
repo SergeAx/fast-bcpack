@@ -3,13 +3,14 @@
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
-//! Fast decoder for Xbox Series BCPack texture streams (BC1, BC3, BC4, BC5, BC6H and BC7), a fork of bcpack-rs.
+//! Fast decoder for Xbox Series BCPack texture streams (BC1-BC5, BC6H and BC7), a fork of bcpack-rs.
 //!
 //! BCPack is the rANS entropy layer the Xbox Series MDU puts over BCn blocks.
-//! This crate decodes BC1 (`0x04`), BC3 (`0x0C`), BC4 (`0x10`), BC5 (`0x14`),
-//! BC6H (`0x18`) and BC7 (`0x1C`) chunks to plain BCn blocks, with the
-//! format's constant tables from the file ports already ship
-//! (`bcpack-tables.bin`, [`TABLES_SIZE`] bytes):
+//! This crate decodes BC1 (`0x04`), BC2 (`0x08`), BC3 (`0x0C`), BC4 (`0x10`),
+//! BC5 (`0x14`), BC6H (`0x18`) and BC7 (`0x1C`) chunks to plain BCn blocks,
+//! with the format's constant tables from the file ports already ship
+//! (`bcpack-tables.bin`, [`TABLES_SIZE`] bytes) and, for BC2, from
+//! [`Tables::with_bc2`]:
 //!
 //! ```no_run
 //! let tables = fast_bcpack::Tables::parse(&std::fs::read("bcpack-tables.bin")?)?;
@@ -20,9 +21,10 @@
 //! ```
 //!
 //! Modules:
-//! * [`rans`]: the cycle-level MDU rANS decoder (entropy layer, 12 or 16 lanes);
+//! * [`rans`]: the cycle-level MDU rANS decoder (entropy layer, 12, 15 or 16 lanes);
 //! * [`bc1`]: lane symbols -> BC1 endpoints and index words;
 //! * [`format`](mod@format): mode metadata, lane widths, back-references and dictionary addressing;
+//! * [`bc2`]: lane symbols -> BC2 blocks;
 //! * [`bcn`]: lane symbols -> BC3, BC4 and BC5 blocks;
 //! * [`bc6h`]: native BC6H reconstruction with caller-supplied preset histories;
 //! * [`bc7`]: lane symbols -> BC7 blocks (plus block pack/unpack);
@@ -35,6 +37,7 @@
 //! behind it.
 
 pub mod bc1;
+pub mod bc2;
 pub mod bc6h;
 mod bc6h_layout;
 pub mod bc7;
@@ -49,8 +52,8 @@ pub use table_file::{Tables, TABLES_SIZE};
 
 use std::fmt;
 
-/// The crate's version. Decoded blocks depend on it and on the table file
-/// alone, so the two can key a cache of them.
+/// The crate's version. Decoded blocks depend on it and on the tables alone,
+/// so the two can key a cache of them.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Why a stream or a table file was refused.
@@ -77,13 +80,15 @@ impl From<rans::DecodeError> for Error {
     }
 }
 
-/// Unpacks `src`, a stream of BC format `bc` (1 and 3-7), into `dst`, whose
-/// length gives the block count. Zero padding may follow the stream; a stream
-/// that runs out, or has anything else after its end, is an error.
+/// Unpacks `src`, a stream of BC format `bc` (1-7, 6 for BC6H), into `dst`,
+/// whose length gives the block count. BC2 needs [`Tables::with_bc2`]. Zero
+/// padding may follow the stream; a stream that runs out, or has anything
+/// else after its end, is an error.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     use format::Mode;
     let mode = match bc {
         1 => Mode::Bc1,
+        2 => Mode::Bc2,
         3 => Mode::Bc3,
         4 => Mode::Bc4,
         5 => Mode::Bc5,
@@ -127,6 +132,11 @@ pub fn decode_chunk(
     blocks: usize,
     tables: &Tables,
 ) -> Result<DecodedChunk, rans::DecodeError> {
+    if mode == format::Mode::Bc2 && tables.bc2.is_none() {
+        return Err(rans::DecodeError::Invalid(
+            "BC2 needs its tables (Tables::with_bc2)".into(),
+        ));
+    }
     match decode_chunk_records(mode, chunk, blocks, tables) {
         Some(done) => Ok(done),
         None => decode_chunk_lanes(mode, chunk, blocks, tables),
@@ -149,6 +159,10 @@ fn decode_chunk_lanes(
         Mode::Bc1 => {
             let r = bc1::assemble(&lanes, &t.window, &t.quads, &t.history);
             (r.blocks, r.prestart_refs, r.unfitted_blocks)
+        }
+        Mode::Bc2 => {
+            let r = bc2::assemble(&lanes, t.bc2.as_ref().expect("checked by decode_chunk"));
+            (r.blocks, r.dictionary_refs, r.unfitted_blocks)
         }
         Mode::Bc7 => {
             let r = bc7::assemble(&lanes, &t.bc7);
@@ -205,6 +219,10 @@ fn decode_chunk_records(
             }
             (r.blocks, r.prestart_refs)
         }
+        Mode::Bc2 => {
+            let r = bc2::assemble_records(&records, blocks, t.bc2.as_ref()?);
+            (r.blocks, r.dictionary_refs)
+        }
         Mode::Bc7 => {
             let r = bc7::assemble_records(&records, blocks, &t.bc7)?;
             (r.blocks, r.dictionary_refs)
@@ -235,7 +253,7 @@ mod tests {
 
     #[test]
     fn record_path_matches_the_lane_path() {
-        let tables = [1, 2].map(|seed| Tables::parse(&encode::synthetic_tables(seed)).unwrap());
+        let tables = [1, 2].map(encode::tables);
         let mut rng = encode::Rng(0x2ec0);
         for (t, mode) in tables.iter().flat_map(|t| Mode::ALL.map(|mode| (t, mode))) {
             let mut taken = 0;

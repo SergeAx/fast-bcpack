@@ -384,3 +384,25 @@ pub fn synthetic_tables(seed: u64) -> Vec<u8> {
     debug_assert_eq!(out.len(), crate::TABLES_SIZE);
     out
 }
+
+/// BC2's rank table and dictionary, random in range, for [`crate::Tables::with_bc2`].
+pub fn synthetic_bc2(seed: u64) -> (crate::bc2::Rank, crate::bc2::Dictionary) {
+    let mut rng = Rng(seed | 1);
+    let rank = std::array::from_fn(|_| std::array::from_fn(|_| rng.below(4) as u8));
+    let dictionary = std::array::from_fn(|_| {
+        (
+            std::array::from_fn(|_| rng.below(16) as u8),
+            [5, 6, 5, 5, 6, 5].map(|bits| rng.below(1 << bits) as u8),
+            std::array::from_fn(|_| rng.below(4) as u8),
+        )
+    });
+    (rank, dictionary)
+}
+
+/// Tables from [`synthetic_tables`] and [`synthetic_bc2`] with the same seed.
+pub fn tables(seed: u64) -> crate::Tables {
+    let (rank, dictionary) = synthetic_bc2(seed);
+    crate::Tables::parse(&synthetic_tables(seed))
+        .and_then(|t| t.with_bc2(&rank, &dictionary))
+        .expect("synthetic tables are valid")
+}

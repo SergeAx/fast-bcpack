@@ -7,8 +7,8 @@
 //! block record and the dictionary that stands in for the blocks before the
 //! chunk.
 //!
-//! Every lane emits one symbol per 8 unpacked bytes, so a 16-byte block (BC3,
-//! BC5, BC6H, BC7) has two symbols per lane, called E (first) and O (second)
+//! Every lane emits one symbol per 8 unpacked bytes, so a 16-byte block (BC2,
+//! BC3, BC5, BC6H, BC7) has two symbols per lane, called E (first) and O (second)
 //! in the docs, and an 8-byte block (BC1, BC4) has one.
 //!
 //! A block record starts with two references:
@@ -23,10 +23,11 @@
 //! reaches before the chunk into a fixed per-mode dictionary of 255 entries,
 //! entry `r - i - 1` (entry 0 plays block -1, entry 254 block -255).
 
-/// A BCPack mode (one per BCn family; BC2 has none).
+/// A BCPack mode, one per BCn family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Mode {
     Bc1,
+    Bc2,
     Bc3,
     Bc4,
     Bc5,
@@ -36,6 +37,7 @@ pub enum Mode {
 
 /// Verilog `alphabet_bits` (symbol width - 1) per lane.
 pub const BC1_ALPHABET_BITS: [u8; 12] = [7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7];
+pub const BC2_ALPHABET_BITS: [u8; 15] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 4, 7, 7];
 pub const BC3_ALPHABET_BITS: [u8; 12] = [3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7];
 pub const BC4_ALPHABET_BITS: [u8; 12] = [7, 7, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5];
 pub const BC5_ALPHABET_BITS: [u8; 12] = [3, 3, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5];
@@ -46,8 +48,9 @@ pub const BC7_ALPHABET_BITS: [u8; 16] = [3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 
 pub const DICTIONARY: usize = 255;
 
 impl Mode {
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 7] = [
         Mode::Bc1,
+        Mode::Bc2,
         Mode::Bc3,
         Mode::Bc4,
         Mode::Bc5,
@@ -59,6 +62,7 @@ impl Mode {
     pub fn from_codec(codec: u8) -> Option<Mode> {
         Some(match codec {
             0x04 => Mode::Bc1,
+            0x08 => Mode::Bc2,
             0x0C => Mode::Bc3,
             0x10 => Mode::Bc4,
             0x14 => Mode::Bc5,
@@ -71,6 +75,7 @@ impl Mode {
     pub fn codec(self) -> u8 {
         match self {
             Mode::Bc1 => 0x04,
+            Mode::Bc2 => 0x08,
             Mode::Bc3 => 0x0C,
             Mode::Bc4 => 0x10,
             Mode::Bc5 => 0x14,
@@ -83,6 +88,7 @@ impl Mode {
     pub fn from_name(name: &str) -> Option<Mode> {
         Some(match name.to_ascii_lowercase().as_str() {
             "bc1" => Mode::Bc1,
+            "bc2" => Mode::Bc2,
             "bc3" => Mode::Bc3,
             "bc4" => Mode::Bc4,
             "bc5" => Mode::Bc5,
@@ -95,6 +101,7 @@ impl Mode {
     pub fn name(self) -> &'static str {
         match self {
             Mode::Bc1 => "bc1",
+            Mode::Bc2 => "bc2",
             Mode::Bc3 => "bc3",
             Mode::Bc4 => "bc4",
             Mode::Bc5 => "bc5",
@@ -149,10 +156,11 @@ impl Mode {
         self.block_bytes() / 8
     }
 
-    /// `alphabet_bits` of the mode's lanes (12 or 16 of them).
+    /// `alphabet_bits` of the mode's lanes (12, 15 or 16 of them).
     pub fn alphabet_bits(self) -> &'static [u8] {
         match self {
             Mode::Bc1 => &BC1_ALPHABET_BITS,
+            Mode::Bc2 => &BC2_ALPHABET_BITS,
             Mode::Bc3 => &BC3_ALPHABET_BITS,
             Mode::Bc4 => &BC4_ALPHABET_BITS,
             Mode::Bc5 => &BC5_ALPHABET_BITS,
