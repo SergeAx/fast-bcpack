@@ -219,14 +219,24 @@ pub fn sample_symbol(rng: &mut Rng, eab: u8, q: u8) -> u16 {
 /// models), split into fragments of at most `max_frag` symbols. Returns the
 /// stream and the symbols per lane.
 pub fn synthetic_bc1(seed: u64, blocks: usize, max_frag: usize) -> (Vec<u8>, Vec<Vec<u16>>) {
-    synthetic(Mode::Bc1, seed, blocks, max_frag, &bc7::Tables::empty())
+    synthetic_with(Mode::Bc1, seed, blocks, max_frag, &bc7::Tables::empty())
 }
 
 /// Generate a deterministic stream and its lane symbols for the given mode.
-/// BC7 controls are sampled from the codes `bc7` uses; BC6H controls use its
-/// public 14-mode/32-partition layout. Reconstruction still requires available
-/// predictors.
+/// BC7 controls are sampled from the codes `tables` uses; BC6H controls use
+/// its public 14-mode/32-partition layout.
 pub fn synthetic(
+    mode: Mode,
+    seed: u64,
+    blocks: usize,
+    max_frag: usize,
+    tables: &crate::Tables,
+) -> (Vec<u8>, Vec<Vec<u16>>) {
+    synthetic_with(mode, seed, blocks, max_frag, &tables.bc7)
+}
+
+/// [`synthetic`] with BC7 controls from `bc7`.
+pub fn synthetic_with(
     mode: Mode,
     seed: u64,
     blocks: usize,

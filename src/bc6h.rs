@@ -2,7 +2,7 @@
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
-//! Native BCPack BC6H reconstruction with bundled compact-file presets.
+//! Native BCPack BC6H reconstruction with presets from the table file.
 //! Adapted from gta6x's independently validated reconstruction (MIT).
 //! Copyright (c) 2026 HolyRoses; see LICENSE-gta6x.
 
@@ -11,8 +11,6 @@ use crate::{
     format::{self, Mode},
     rans::{DecodeError, LaneOutput},
 };
-use serde_json::Value;
-use std::sync::OnceLock;
 
 fn invalid(msg: impl Into<String>) -> DecodeError {
     DecodeError::Invalid(msg.into())
@@ -28,25 +26,11 @@ pub struct State {
 
 #[derive(Clone, Debug)]
 pub struct Tables {
-    pub(crate) endpoints: Vec<Option<[[u16; 4]; 3]>>,
-    pub(crate) indices: Vec<Option<[i16; 16]>>,
+    pub endpoints: Vec<Option<[[u16; 4]; 3]>>,
+    pub indices: Vec<Option<[i16; 16]>>,
 }
-impl Default for Tables {
-    fn default() -> Self {
-        Self::default_table().clone()
-    }
-}
-
-/// Bundled BC6H endpoint and index predictor histories.
-pub const DEFAULT_BC6H_JSON: &str = include_str!("../data/bc6h.json");
 
 impl Tables {
-    /// Shared bundled histories, parsed once. Custom/partial tables can still be supplied explicitly.
-    pub fn default_table() -> &'static Self {
-        static DEFAULT: OnceLock<Tables> = OnceLock::new();
-        DEFAULT.get_or_init(|| Self::from_json(DEFAULT_BC6H_JSON).expect("embedded BC6H tables"))
-    }
-
     /// Only the format-defined neutral entry is known. Missing presets refuse.
     pub fn empty() -> Self {
         let mut result = Self {
@@ -56,70 +40,6 @@ impl Tables {
         result.endpoints[0] = Some([[0; 4]; 3]);
         result.indices[0] = Some([0; 16]);
         result
-    }
-    /// Normalized bundled or caller-supplied histories.
-    /// Null endpoint/index entries remain unavailable independently.
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        let doc: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        if doc["format"] != "bcpack-bc6h-tables-v1" {
-            return Err("unsupported BC6H table format".into());
-        }
-        let ep = doc["endpoints"]
-            .as_array()
-            .filter(|v| v.len() == 256)
-            .ok_or("BC6H endpoints must contain 256 entries")?;
-        let ix = doc["indices"]
-            .as_array()
-            .filter(|v| v.len() == 256)
-            .ok_or("BC6H indices must contain 256 entries")?;
-        let mut result = Self::empty();
-        for (slot, value) in ep.iter().enumerate() {
-            if value.is_null() {
-                result.endpoints[slot] = None;
-                continue;
-            }
-            let channels = value
-                .as_array()
-                .filter(|v| v.len() == 3)
-                .ok_or("BC6H endpoint needs three channels")?;
-            let mut row = [[0; 4]; 3];
-            for (channel, values) in channels.iter().enumerate() {
-                let values = values
-                    .as_array()
-                    .filter(|v| v.len() == 4)
-                    .ok_or("BC6H channel needs four fields")?;
-                for (field, value) in values.iter().enumerate() {
-                    row[channel][field] = value
-                        .as_u64()
-                        .and_then(|v| u16::try_from(v).ok())
-                        .ok_or("BC6H endpoint must be a u16 integer")?;
-                }
-            }
-            result.endpoints[slot] = Some(row);
-        }
-        for (slot, value) in ix.iter().enumerate() {
-            if value.is_null() {
-                result.indices[slot] = None;
-                continue;
-            }
-            let values = value
-                .as_array()
-                .filter(|v| v.len() == 16)
-                .ok_or("BC6H index needs 16 samples")?;
-            let mut row = [0; 16];
-            for (pixel, value) in values.iter().enumerate() {
-                row[pixel] = value
-                    .as_i64()
-                    .filter(|v| (-8..=7).contains(v))
-                    .ok_or("BC6H index must be an integer in -8..=7")?
-                    as i16;
-            }
-            result.indices[slot] = Some(row);
-        }
-        if result.endpoints[0] != Some([[0; 4]; 3]) || result.indices[0] != Some([0; 16]) {
-            return Err("BC6H slot zero must be the neutral state".into());
-        }
-        Ok(result)
     }
 }
 

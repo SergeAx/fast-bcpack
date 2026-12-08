@@ -5,7 +5,7 @@
 //! Decode speed on synthetic chunks (no game data): `cargo run --release --example synth_bench`.
 //! Prints, per format and chunk size, the lanes alone and the whole chunk decode, best of several.
 use bcpack::format::Mode;
-use bcpack::{bc1, decode_chunk, encode};
+use bcpack::{decode_chunk, encode, Tables};
 use std::time::Instant;
 
 fn best(mut f: impl FnMut(), secs: f64) -> f64 {
@@ -19,10 +19,7 @@ fn best(mut f: impl FnMut(), secs: f64) -> f64 {
 }
 
 fn main() {
-    let (window, quads) = (
-        bc1::Window::default_table(),
-        bc1::QuadTable::default_table(),
-    );
+    let tables = Tables::parse(&encode::synthetic_tables(1)).unwrap();
     for mode in [
         Mode::Bc1,
         Mode::Bc3,
@@ -32,8 +29,7 @@ fn main() {
         Mode::Bc7,
     ] {
         for blocks in [4_096usize, 16_384, 65_536, 524_288] {
-            let stream =
-                encode::synthetic(mode, 7, blocks, 4096, bcpack::bc7::Tables::default_table()).0;
+            let stream = encode::synthetic(mode, 7, blocks, 4096, &tables).0;
             let out = (blocks * mode.block_bytes()) as f64 / 1e6;
             let lanes = best(
                 || {
@@ -46,7 +42,7 @@ fn main() {
             let whole = best(
                 || {
                     drop(std::hint::black_box(
-                        decode_chunk(mode, &stream, blocks, &window, &quads).unwrap(),
+                        decode_chunk(mode, &stream, blocks, &tables).unwrap(),
                     ))
                 },
                 1.5,
@@ -70,8 +66,7 @@ mod tests {
 
     #[test]
     fn benchmark_inputs_satisfy_strict_decoding() {
-        let window = bc1::Window::default_table();
-        let quads = bc1::QuadTable::default_table();
+        let tables = Tables::parse(&encode::synthetic_tables(1)).unwrap();
         for mode in [
             Mode::Bc1,
             Mode::Bc3,
@@ -81,10 +76,8 @@ mod tests {
             Mode::Bc7,
         ] {
             for blocks in [1, 512, 4096] {
-                let stream =
-                    encode::synthetic(mode, 7, blocks, 4096, bcpack::bc7::Tables::default_table())
-                        .0;
-                let out = decode_chunk(mode, &stream, blocks, &window, &quads).unwrap();
+                let stream = encode::synthetic(mode, 7, blocks, 4096, &tables).0;
+                let out = decode_chunk(mode, &stream, blocks, &tables).unwrap();
                 assert_eq!(out.unfitted_blocks, 0);
                 assert_eq!(out.consumed, stream.len());
                 assert_eq!(out.blocks.len(), blocks * mode.block_bytes());

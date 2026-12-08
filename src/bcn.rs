@@ -32,14 +32,12 @@
 //! | BC3 | E/O interleaved | lane 2 = alpha e0, e1; lanes 7, 8, 9 = R, G, B of colour 0 (E) and 1 (O) | lanes 3-6 alpha pairs as BC5; lane 10 = quadrants TL (E), TR (O), lane 11 = BL, BR |
 //!
 //! The rank tables and dictionaries are constants of the format. They are not
-//! in the stream; the full tables ship in `data/bc{3,4,5}.json` and each value
+//! in the stream but in the table file (see [`crate::Tables`]), and each value
 //! still carries a "known" flag for partial custom tables (see bcpack-rs'
 //! [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md)).
 
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};
-use serde_json::Value;
-use std::sync::OnceLock;
 
 /// Position on the alpha line -> BC4 3-bit code.
 pub const ALPHA_CODE: [u8; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
@@ -156,34 +154,6 @@ impl PairTable {
             .find(|&s| self.known[s] && self.pairs[s] == [a, b])
             .map(|s| s as u16)
     }
-
-    fn from_json(v: &Value, what: &str) -> Result<PairTable, String> {
-        let arr = v
-            .as_array()
-            .ok_or_else(|| format!("{what}: not an array"))?;
-        if arr.len() != 64 {
-            return Err(format!("{what}: {} entries, need 64", arr.len()));
-        }
-        let mut t = PairTable {
-            pairs: [[0; 2]; 64],
-            known: [false; 64],
-        };
-        for (s, e) in arr.iter().enumerate() {
-            if e.is_null() {
-                continue;
-            }
-            let p = e
-                .as_array()
-                .filter(|p| p.len() == 2)
-                .ok_or_else(|| format!("{what}: symbol {s} is not a pair"))?;
-            for (k, value) in p.iter().enumerate() {
-                let x = value.as_u64().filter(|&x| x < 8);
-                t.pairs[s][k] = x.ok_or_else(|| format!("{what}: symbol {s} out of range"))? as u8;
-            }
-            t.known[s] = true;
-        }
-        Ok(t)
-    }
 }
 
 /// Rank table of BC3's colour index lanes: symbol (8 bits) -> position
@@ -207,34 +177,6 @@ impl QuadTable {
             .find(|&s| self.known[s] && self.quads[s] == q)
             .map(|s| s as u16)
     }
-
-    fn from_json(v: &Value, what: &str) -> Result<QuadTable, String> {
-        let arr = v
-            .as_array()
-            .ok_or_else(|| format!("{what}: not an array"))?;
-        if arr.len() != 256 {
-            return Err(format!("{what}: {} entries, need 256", arr.len()));
-        }
-        let mut t = QuadTable {
-            quads: [[0; 4]; 256],
-            known: [false; 256],
-        };
-        for (s, e) in arr.iter().enumerate() {
-            if e.is_null() {
-                continue;
-            }
-            let p = e
-                .as_array()
-                .filter(|p| p.len() == 4)
-                .ok_or_else(|| format!("{what}: symbol {s} is not a quad"))?;
-            for (k, value) in p.iter().enumerate() {
-                let x = value.as_u64().filter(|&x| x < 4);
-                t.quads[s][k] = x.ok_or_else(|| format!("{what}: symbol {s} out of range"))? as u8;
-            }
-            t.known[s] = true;
-        }
-        Ok(t)
-    }
 }
 
 /// The constant tables of one of the three modes.
@@ -248,11 +190,6 @@ pub struct Tables {
     /// 255 entries and which of their values are unknown.
     pub dictionary: Vec<(State, Unknown)>,
 }
-
-/// Default tables, `data/bc3.json`, `data/bc4.json` and `data/bc5.json`.
-pub const DEFAULT_BC3_JSON: &str = include_str!("../data/bc3.json");
-pub const DEFAULT_BC4_JSON: &str = include_str!("../data/bc4.json");
-pub const DEFAULT_BC5_JSON: &str = include_str!("../data/bc5.json");
 
 impl Tables {
     /// Tables with every value unknown (identity-free; decodes structure only).
@@ -273,86 +210,6 @@ impl Tables {
             },
             dictionary: vec![(State::default(), all); DICTIONARY],
         }
-    }
-
-    /// Parse the JSON of `data/bc{3,4,5}.json`:
-    ///
-    /// ```text
-    /// { "pairs": [[a, b] | null, x64],
-    ///   "quads": [[tl, tr, bl, br] | null, x256],          (BC3 only)
-    ///   "dictionary": [{"ep": [v | null, ...], "ix": [v | null, ...]} | null, x255] }
-    /// ```
-    ///
-    /// `null` marks a value that has not been determined; it decodes as zero
-    /// and the decoder counts the blocks that depend on it.
-    pub fn from_json(layout: &'static Layout, text: &str) -> Result<Tables, String> {
-        let name = layout.mode.name();
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("{name}: {e}"))?;
-        let mut t = Tables::empty(layout);
-        t.pairs = PairTable::from_json(&v["pairs"], &format!("{name} pairs"))?;
-        if layout.colour_ix != 0 {
-            t.quads = QuadTable::from_json(&v["quads"], &format!("{name} quads"))?;
-        }
-        let dict = v["dictionary"]
-            .as_array()
-            .ok_or_else(|| format!("{name}: missing \"dictionary\""))?;
-        if dict.len() != DICTIONARY {
-            return Err(format!(
-                "{name}: {} dictionary entries, need 255",
-                dict.len()
-            ));
-        }
-        for (k, e) in dict.iter().enumerate() {
-            if e.is_null() {
-                continue;
-            }
-            let (st, unk) = &mut t.dictionary[k];
-            let ep = e["ep"].as_array().filter(|a| a.len() == layout.endpoints());
-            let ep = ep.ok_or_else(|| {
-                format!(
-                    "{name}: entry {k} needs {} endpoint values",
-                    layout.endpoints()
-                )
-            })?;
-            for (j, x) in ep.iter().enumerate() {
-                if x.is_null() {
-                    continue;
-                }
-                let lim = 1u64 << layout.ep_bits[j];
-                let x = x.as_u64().filter(|&x| x < lim);
-                st.ep[j] =
-                    x.ok_or_else(|| format!("{name}: entry {k} endpoint {j} out of range"))? as u8;
-                unk.ep &= !(1 << j);
-            }
-            let ix = e["ix"].as_array().filter(|a| a.len() == layout.indices());
-            let ix = ix.ok_or_else(|| {
-                format!("{name}: entry {k} needs {} index values", layout.indices())
-            })?;
-            for (p, x) in ix.iter().enumerate() {
-                if x.is_null() {
-                    continue;
-                }
-                let lim = 1u64 << layout.ix_bits(p);
-                let x = x.as_u64().filter(|&x| x < lim);
-                st.ix[p] =
-                    x.ok_or_else(|| format!("{name}: entry {k} index {p} out of range"))? as u8;
-                unk.ix &= !(1 << p);
-            }
-        }
-        Ok(t)
-    }
-
-    /// The tables shipped in `data/` for `mode` (BC3, BC4 or BC5).
-    pub fn default_for(mode: Mode) -> Option<&'static Tables> {
-        use std::sync::OnceLock;
-        static T: [OnceLock<Tables>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
-        let (slot, layout, text) = match mode {
-            Mode::Bc3 => (0, &BC3, DEFAULT_BC3_JSON),
-            Mode::Bc4 => (1, &BC4, DEFAULT_BC4_JSON),
-            Mode::Bc5 => (2, &BC5, DEFAULT_BC5_JSON),
-            _ => return None,
-        };
-        Some(T[slot].get_or_init(|| Tables::from_json(layout, text).expect("embedded tables")))
     }
 }
 
@@ -600,26 +457,8 @@ pub(crate) fn assemble_records(
     records: &[u8],
     blocks: usize,
     t: &Tables,
-    packed: Option<&Packed>,
+    p: &Packed,
 ) -> Option<Rebuilt> {
-    let built;
-    let p = match Tables::default_for(t.layout.mode) {
-        _ if packed.is_some() => packed?,
-        Some(d) if std::ptr::eq(t, d) => {
-            static PACKED: [OnceLock<Option<Packed>>; 3] =
-                [OnceLock::new(), OnceLock::new(), OnceLock::new()];
-            let slot = match t.layout.mode {
-                Mode::Bc3 => 0,
-                Mode::Bc4 => 1,
-                _ => 2,
-            };
-            PACKED[slot].get_or_init(|| Packed::build(t)).as_ref()?
-        }
-        _ => {
-            built = Packed::build(t)?;
-            &built
-        }
-    };
     let refs = |r: &[u8; 24]| {
         format::references(
             format::interleave(r[0].into(), r[1].into()),

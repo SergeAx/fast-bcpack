@@ -2,27 +2,11 @@
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
-//! Authored BC1 preset addressing, arithmetic and malformed-table tests.
+//! Authored BC1 preset addressing and arithmetic tests.
 use bcpack::{
     bc1::{self, IndexHistory, QuadTable, Window},
     encode, format, rans,
 };
-
-#[test]
-fn all_default_presets_and_quadrants_are_available() {
-    assert_eq!(Window::default_table().fitted_count(), 255);
-    assert!(IndexHistory::default_table().known.iter().all(|&v| v));
-    let q = QuadTable::default_table();
-    assert!(q.known.iter().all(|&v| v));
-    // Every rank must denote one distinct pattern, including the four corrected ranks.
-    assert_eq!(
-        q.codes
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len(),
-        256
-    );
-}
 
 #[test]
 fn preset_index_addressing_residuals_and_ring_wraps() {
@@ -66,7 +50,7 @@ fn preset_index_addressing_residuals_and_ring_wraps() {
         cycles: 0,
         stats: vec![],
     };
-    let out = bc1::assemble_with_history(&lanes, &w, &q, &history);
+    let out = bc1::assemble(&lanes, &w, &q, &history);
     assert_eq!(out.unfitted_blocks, 0);
     for (i, b) in out.blocks.as_chunks::<8>().0.iter().enumerate() {
         let want: u32 = expected[i]
@@ -88,33 +72,9 @@ fn preset_index_addressing_residuals_and_ring_wraps() {
         .collect();
     let chunk = encode::encode_lanes(&bc1::BC1_ALPHABET_BITS, &rows).unwrap();
     assert_eq!(
-        bc1::decode_with_history(&chunk, n, &w, &q, &history)
-            .unwrap()
-            .blocks,
+        bc1::decode(&chunk, n, &w, &q, &history).unwrap().blocks,
         out.blocks
     );
     history.known.fill(false);
-    assert!(bc1::decode_with_history(&chunk, n, &w, &q, &history).is_err());
-}
-
-#[test]
-fn index_history_json_rejects_invalid_rows_and_keeps_unknowns() {
-    let mut rows = vec![serde_json::json!(vec![0; 16]); 256];
-    rows[7] = serde_json::Value::Null;
-    let parse = |rows: &[serde_json::Value]| {
-        IndexHistory::from_json(&serde_json::json!({"slots":rows}).to_string())
-    };
-    let table = parse(&rows).unwrap();
-    assert!(!table.known[7]);
-    assert!(table.known[8]);
-    for bad in [
-        serde_json::json!([0]),
-        serde_json::json!(vec![true; 16]),
-        serde_json::json!(vec![4; 16]),
-        serde_json::json!(vec![-1; 16]),
-    ] {
-        rows[8] = bad;
-        assert!(parse(&rows).is_err());
-    }
-    assert!(parse(&rows[..255]).is_err());
+    assert!(bc1::decode(&chunk, n, &w, &q, &history).is_err());
 }

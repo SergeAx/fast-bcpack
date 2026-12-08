@@ -18,12 +18,6 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The format modules also decode with the bundled tables. For BC1 use
-//! [`bc1::decode`] with [`bc1::Window::default_table`] and
-//! [`bc1::QuadTable::default_table`], for BC3/BC4/BC5 use [`bcn::decode`] with [`bcn::Tables::default_for`], and
-//! for BC7 use [`bc7::decode`] with [`bc7::Tables::default_table`].
-//! BC6H uses [`bc6h::decode`] with [`bc6h::Tables::default_table`] or caller-supplied histories.
-//!
 //! Modules:
 //! * [`rans`]: the cycle-level MDU rANS decoder (entropy layer, 12 or 16 lanes);
 //! * [`bc1`]: lane symbols -> BC1 endpoints and index words;
@@ -102,7 +96,7 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
             "the destination is not a whole number of blocks",
         ));
     }
-    let out = decode_set(mode, src, dst.len() / size, tables.set())?;
+    let out = decode_chunk(mode, src, dst.len() / size, tables)?;
     dst.copy_from_slice(&out.blocks);
     Ok(())
 }
@@ -116,53 +110,7 @@ pub struct DecodedChunk {
     pub cycles: u64,
 }
 
-/// The tables one decode reads.
-#[derive(Clone, Copy)]
-struct Set<'a> {
-    window: &'a bc1::Window,
-    quads: &'a bc1::QuadTable,
-    history: &'a bc1::IndexHistory,
-    bcn: [&'a bcn::Tables; 3],
-    packed: [Option<&'a bcn::Packed>; 3],
-    bc6h: &'a bc6h::Tables,
-    bc7: &'a bc7::Tables,
-}
-
-impl Tables {
-    fn set(&self) -> Set<'_> {
-        Set {
-            window: &self.window,
-            quads: &self.quads,
-            history: &self.history,
-            bcn: self.bcn.each_ref(),
-            packed: self.packed.each_ref().map(Option::as_ref),
-            bc6h: &self.bc6h,
-            bc7: &self.bc7,
-        }
-    }
-}
-
-impl<'a> Set<'a> {
-    fn bundled(
-        window: &'a bc1::Window,
-        quads: &'a bc1::QuadTable,
-        bc6h_tables: Option<&'a bc6h::Tables>,
-    ) -> Set<'a> {
-        use format::Mode;
-        Set {
-            window,
-            quads,
-            history: bc1::IndexHistory::default_table(),
-            bcn: [Mode::Bc3, Mode::Bc4, Mode::Bc5]
-                .map(|m| bcn::Tables::default_for(m).expect("BC3/BC4/BC5 tables")),
-            packed: [None; 3],
-            bc6h: bc6h_tables.unwrap_or_else(|| bc6h::Tables::default_table()),
-            bc7: bc7::Tables::default_table(),
-        }
-    }
-}
-
-/// Where BC3, BC4 and BC5 keep their tables in a [`Set`].
+/// Where BC3, BC4 and BC5 keep their tables in [`Tables`].
 fn bcn_slot(mode: format::Mode) -> usize {
     match mode {
         format::Mode::Bc3 => 0,
@@ -171,44 +119,16 @@ fn bcn_slot(mode: format::Mode) -> usize {
     }
 }
 
-/// Decode one chunk using its block count. The supplied window and quads apply to BC1.
+/// [`decode`] with the diagnostics it drops.
 pub fn decode_chunk(
     mode: format::Mode,
     chunk: &[u8],
     blocks: usize,
-    window: &bc1::Window,
-    quads: &bc1::QuadTable,
+    tables: &Tables,
 ) -> Result<DecodedChunk, rans::DecodeError> {
-    decode_chunk_with_bc6h_tables(mode, chunk, blocks, window, quads, None)
-}
-
-/// Decode using bundled histories, or an explicit caller-supplied BC6H table.
-/// Missing entries in an override refuse; they never fall back to bundled values.
-pub fn decode_chunk_with_bc6h_tables(
-    mode: format::Mode,
-    chunk: &[u8],
-    blocks: usize,
-    window: &bc1::Window,
-    quads: &bc1::QuadTable,
-    bc6h_tables: Option<&bc6h::Tables>,
-) -> Result<DecodedChunk, rans::DecodeError> {
-    decode_set(
-        mode,
-        chunk,
-        blocks,
-        Set::bundled(window, quads, bc6h_tables),
-    )
-}
-
-fn decode_set(
-    mode: format::Mode,
-    chunk: &[u8],
-    blocks: usize,
-    set: Set<'_>,
-) -> Result<DecodedChunk, rans::DecodeError> {
-    match decode_chunk_records(mode, chunk, blocks, set) {
+    match decode_chunk_records(mode, chunk, blocks, tables) {
         Some(done) => Ok(done),
-        None => decode_chunk_lanes(mode, chunk, blocks, set),
+        None => decode_chunk_lanes(mode, chunk, blocks, tables),
     }
 }
 
@@ -216,21 +136,21 @@ fn decode_chunk_lanes(
     mode: format::Mode,
     chunk: &[u8],
     blocks: usize,
-    set: Set<'_>,
+    t: &Tables,
 ) -> Result<DecodedChunk, rans::DecodeError> {
     use format::Mode;
     let lanes = mode.decode_symbols(chunk, blocks)?;
     let (blocks, dictionary_refs, unfitted_blocks) = match mode {
         Mode::Bc6h => {
-            let r = bc6h::assemble(&lanes, set.bc6h)?;
+            let r = bc6h::assemble(&lanes, &t.bc6h)?;
             (r.blocks, r.dictionary_refs, 0)
         }
         Mode::Bc1 => {
-            let r = bc1::assemble_with_history(&lanes, set.window, set.quads, set.history);
+            let r = bc1::assemble(&lanes, &t.window, &t.quads, &t.history);
             (r.blocks, r.prestart_refs, r.unfitted_blocks)
         }
         Mode::Bc7 => {
-            let r = bc7::assemble(&lanes, set.bc7);
+            let r = bc7::assemble(&lanes, &t.bc7);
             if r.unknown_controls != 0 {
                 return Err(rans::DecodeError::Invalid(format!(
                     "{} unknown BC7 controls",
@@ -240,7 +160,7 @@ fn decode_chunk_lanes(
             (r.blocks, r.dictionary_refs, r.unfitted_blocks)
         }
         mode => {
-            let r = bcn::assemble(&lanes, set.bcn[bcn_slot(mode)]);
+            let r = bcn::assemble(&lanes, &t.bcn[bcn_slot(mode)]);
             (r.blocks, r.dictionary_refs, r.unfitted_blocks)
         }
     };
@@ -258,14 +178,14 @@ fn decode_chunk_lanes(
     })
 }
 
-/// [`decode_set`] through one record per block, where the lane decoder can
+/// [`decode_chunk`] through one record per block, where the lane decoder can
 /// give them; `None` sends the chunk down the general path, which also
 /// reports every error.
 fn decode_chunk_records(
     mode: format::Mode,
     chunk: &[u8],
     blocks: usize,
-    set: Set<'_>,
+    t: &Tables,
 ) -> Option<DecodedChunk> {
     use format::Mode;
     let mut records = Vec::new();
@@ -278,23 +198,23 @@ fn decode_chunk_records(
     )?;
     let (blocks, dictionary_refs) = match mode {
         Mode::Bc1 => {
-            let r = bc1::assemble_records(&records, blocks, set.window, set.quads, set.history);
+            let r = bc1::assemble_records(&records, blocks, &t.window, &t.quads, &t.history);
             if r.unfitted_blocks != 0 {
                 return None;
             }
             (r.blocks, r.prestart_refs)
         }
         Mode::Bc7 => {
-            let r = bc7::assemble_records(&records, blocks, set.bc7)?;
+            let r = bc7::assemble_records(&records, blocks, &t.bc7)?;
             (r.blocks, r.dictionary_refs)
         }
         Mode::Bc6h => {
-            let r = bc6h::assemble_records(&records, blocks, set.bc6h)?;
+            let r = bc6h::assemble_records(&records, blocks, &t.bc6h)?;
             (r.blocks, r.dictionary_refs)
         }
         mode => {
             let k = bcn_slot(mode);
-            let r = bcn::assemble_records(&records, blocks, set.bcn[k], set.packed[k])?;
+            let r = bcn::assemble_records(&records, blocks, &t.bcn[k], t.packed[k].as_ref()?)?;
             (r.blocks, r.dictionary_refs)
         }
     };
@@ -314,19 +234,12 @@ mod tests {
 
     #[test]
     fn record_path_matches_the_lane_path() {
-        let (window, quads) = (
-            bc1::Window::default_table(),
-            bc1::QuadTable::default_table(),
-        );
-        let synthetic = Tables::parse(&encode::synthetic_tables(0x7ab1e)).unwrap();
+        let tables = [1, 2].map(|seed| Tables::parse(&encode::synthetic_tables(seed)).unwrap());
         let mut rng = encode::Rng(0x2ec0);
-        for (set, mode) in [Set::bundled(&window, &quads, None), synthetic.set()]
-            .into_iter()
-            .flat_map(|set| Mode::ALL.map(|mode| (set, mode)))
-        {
+        for (t, mode) in tables.iter().flat_map(|t| Mode::ALL.map(|mode| (t, mode))) {
             let mut taken = 0;
             for (seed, blocks) in [(1, 1), (2, 17), (3, 256), (4, 1000), (5, 4096)] {
-                let (stream, _) = encode::synthetic(mode, seed, blocks, 300, set.bc7);
+                let (stream, _) = encode::synthetic(mode, seed, blocks, 300, t);
                 let mut inputs = vec![stream.clone(), stream[..stream.len() - 1].to_vec()];
                 for _ in 0..16 {
                     let mut damaged = stream.clone();
@@ -338,8 +251,8 @@ mod tests {
                 padded.extend([0, 0, 0, 7]);
                 inputs.push(padded);
                 for input in &inputs {
-                    let lanes = decode_chunk_lanes(mode, input, blocks, set);
-                    let Some(fast) = decode_chunk_records(mode, input, blocks, set) else {
+                    let lanes = decode_chunk_lanes(mode, input, blocks, t);
+                    let Some(fast) = decode_chunk_records(mode, input, blocks, t) else {
                         continue;
                     };
                     taken += 1;

@@ -27,18 +27,11 @@
 //! tile order of the texture.
 
 use crate::rans::{DecodeError, LaneOutput};
-use serde_json::Value;
-use std::sync::OnceLock;
 
 /// Verilog `alphabet_bits` (symbol width - 1) of the 12 BC1 lanes.
 pub const BC1_ALPHABET_BITS: [u8; 12] = [7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7];
 /// Bit widths of the endpoint fields R0 G0 B0 R1 G1 B1 (lanes 2-7).
 pub const ENDPOINT_WIDTHS: [u32; 6] = [5, 6, 5, 5, 6, 5];
-
-/// Default preset window, `data/bc1_window.json`.
-pub const DEFAULT_WINDOW_JSON: &str = include_str!("../data/bc1_window.json");
-/// Default index codebook, `data/bc1_quad_table.json`.
-pub const DEFAULT_QUAD_JSON: &str = include_str!("../data/bc1_quad_table.json");
 
 /// The 256-slot preset endpoint window read by references before block 0.
 #[derive(Clone, Debug)]
@@ -48,45 +41,6 @@ pub struct Window {
 }
 
 impl Window {
-    /// Parse `{"slots": [null | {"value": [r0,g0,b0,r1,g1,b1], ...}, x256]}`.
-    pub fn from_json(text: &str) -> Result<Window, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let arr = v["slots"]
-            .as_array()
-            .ok_or("window: missing \"slots\" array")?;
-        if arr.len() != 256 {
-            return Err(format!("window: {} slots, need 256", arr.len()));
-        }
-        let mut w = Window {
-            slots: [[0; 6]; 256],
-            fitted: [false; 256],
-        };
-        for (s, e) in arr.iter().enumerate() {
-            if e.is_null() {
-                continue;
-            }
-            let val = e["value"]
-                .as_array()
-                .ok_or("window: slot without \"value\"")?;
-            if val.len() != 6 {
-                return Err(format!("window: slot {s} has {} fields", val.len()));
-            }
-            for k in 0..6 {
-                let x = val[k].as_u64().ok_or("window: non-integer field")?;
-                if x >> ENDPOINT_WIDTHS[k] != 0 {
-                    return Err(format!("window: slot {s} field {k} = {x} too wide"));
-                }
-                w.slots[s][k] = x as u8;
-            }
-            w.fitted[s] = true;
-        }
-        Ok(w)
-    }
-
-    pub fn default_table() -> Window {
-        Window::from_json(DEFAULT_WINDOW_JSON).expect("embedded window table")
-    }
-
     pub fn fitted_count(&self) -> usize {
         self.fitted.iter().filter(|&&f| f).count()
     }
@@ -105,42 +59,6 @@ impl IndexHistory {
             lines: [0; 256],
             known: [false; 256],
         }
-    }
-
-    /// Each slot is null or 16 row-major endpoint-line positions in 0..=3.
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let slots = v["slots"]
-            .as_array()
-            .filter(|a| a.len() == 256)
-            .ok_or("index history: need 256 slots")?;
-        let mut out = Self::empty();
-        for (i, row) in slots.iter().enumerate() {
-            if row.is_null() {
-                continue;
-            }
-            let row = row
-                .as_array()
-                .filter(|a| a.len() == 16)
-                .ok_or("index history: need 16 positions per slot")?;
-            for (p, v) in row.iter().enumerate() {
-                let v = v
-                    .as_u64()
-                    .filter(|&v| v < 4)
-                    .ok_or("index history: positions must be integers in 0..=3")?;
-                out.lines[i] |= (v as u32) << (2 * p);
-            }
-            out.known[i] = true;
-        }
-        Ok(out)
-    }
-
-    pub fn default_table() -> &'static Self {
-        static TABLE: OnceLock<IndexHistory> = OnceLock::new();
-        TABLE.get_or_init(|| {
-            Self::from_json(include_str!("../data/bc1_index_history.json"))
-                .expect("embedded BC1 index history")
-        })
     }
 }
 
@@ -178,57 +96,6 @@ impl QuadTable {
             known: [true; 256],
         }
     }
-
-    /// Parse `{"entries": [{"sym": s, "codes": [tl, tr, bl, br]}, ...]}`.
-    pub fn from_json(text: &str) -> Result<QuadTable, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let arr = v["entries"]
-            .as_array()
-            .ok_or("quad table: missing \"entries\"")?;
-        let mut codes = [[0u8; 4]; 256];
-        let mut seen = [false; 256];
-        let mut known = [false; 256];
-        for e in arr {
-            let s_u64 = e["sym"].as_u64().ok_or("quad table: bad sym")?;
-            if s_u64 > 255 {
-                return Err("quad table: bad symbol".into());
-            }
-            let c = if e["codes"].is_null() {
-                None
-            } else {
-                Some(
-                    e["codes"]
-                        .as_array()
-                        .filter(|a| a.len() == 4)
-                        .ok_or("quad table: bad codes")?,
-                )
-            };
-            let s = s_u64 as usize;
-            if seen[s] {
-                return Err(format!("quad table: bad entry for symbol {s}"));
-            }
-            seen[s] = true;
-            let Some(c) = c else { continue };
-            known[s] = true;
-            for k in 0..4 {
-                let x = c[k].as_u64().ok_or("quad table: bad code")?;
-                if x > 3 {
-                    return Err(format!("quad table: code {x} > 3"));
-                }
-                codes[s][k] = x as u8;
-            }
-        }
-        if !seen.iter().all(|&b| b) {
-            return Err("quad table: needs all 256 symbols".into());
-        }
-        let mut result = QuadTable::from_codes(codes);
-        result.known = known;
-        Ok(result)
-    }
-
-    pub fn default_table() -> QuadTable {
-        QuadTable::from_json(DEFAULT_QUAD_JSON).expect("embedded quad table")
-    }
 }
 
 /// Lane 0 symbol -> back-reference distance (`unzigzag(v) mod 256`).
@@ -260,13 +127,9 @@ pub struct Bc1Output {
     pub prestart_refs: usize,
 }
 
-/// Turn the 12 decoded BC1 lanes into BC1 blocks.
-pub fn assemble(lanes: &LaneOutput, window: &Window, quads: &QuadTable) -> Bc1Output {
-    assemble_with_history(lanes, window, quads, IndexHistory::default_table())
-}
-
-/// Diagnostic assembly with explicit histories; inspect `unfitted_blocks` before using output.
-pub fn assemble_with_history(
+/// Turn the 12 decoded BC1 lanes into BC1 blocks; inspect `unfitted_blocks`
+/// before using the output.
+pub fn assemble(
     lanes: &LaneOutput,
     window: &Window,
     quads: &QuadTable,
@@ -410,18 +273,9 @@ pub fn decode_symbols(chunk: &[u8], blocks: usize) -> Result<LaneOutput, DecodeE
     crate::format::Mode::Bc1.decode_symbols(chunk, blocks)
 }
 
-/// BCPack BC1 chunk bytes + block count -> BC1 blocks (stream / Gfx10 order).
+/// BCPack BC1 chunk bytes + block count -> BC1 blocks (stream / Gfx10 order);
+/// unavailable dependencies are errors.
 pub fn decode(
-    chunk: &[u8],
-    blocks: usize,
-    window: &Window,
-    quads: &QuadTable,
-) -> Result<Bc1Output, DecodeError> {
-    decode_with_history(chunk, blocks, window, quads, IndexHistory::default_table())
-}
-
-/// Strict decode with explicit index histories; unavailable dependencies are errors.
-pub fn decode_with_history(
     chunk: &[u8],
     blocks: usize,
     window: &Window,
@@ -429,7 +283,7 @@ pub fn decode_with_history(
     history: &IndexHistory,
 ) -> Result<Bc1Output, DecodeError> {
     let lanes = decode_symbols(chunk, blocks)?;
-    let out = assemble_with_history(&lanes, window, quads, history);
+    let out = assemble(&lanes, window, quads, history);
     if out.unfitted_blocks != 0 {
         return Err(DecodeError::Invalid(format!(
             "{} BC1 blocks depend on unknown table entries",

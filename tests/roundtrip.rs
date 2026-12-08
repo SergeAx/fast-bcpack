@@ -286,7 +286,7 @@ fn semantics_by_hand() {
         cycles: 0,
         stats: vec![],
     };
-    let out = bc1::assemble(&lanes, &w, &q);
+    let out = bc1::assemble(&lanes, &w, &q, &bc1::IndexHistory::empty());
     let blk = |i: usize| {
         let b = &out.blocks[i * 8..i * 8 + 8];
         (
@@ -324,7 +324,7 @@ fn prediction_chains_cross_history_wraps() {
         cycles: 0,
         stats: vec![],
     };
-    let out = bc1::assemble(&lanes, &w, &q);
+    let out = bc1::assemble(&lanes, &w, &q, &bc1::IndexHistory::empty());
     for (i, block) in out.blocks.chunks(8).enumerate() {
         // Each chain starts in slots 1..=255 and gains one every 255 blocks.
         let slot = i % 255 + 1;
@@ -354,11 +354,9 @@ fn golden_hashes() {
         let (stream, _) = encode::synthetic_bc1(seed, blocks, 500);
         // Historical hashes describe diagnostic assembly with unknown index presets.
         let lanes = bc1::decode_symbols(&stream, blocks).unwrap();
-        let out = bc1::assemble_with_history(&lanes, &w, &q, &bc1::IndexHistory::empty());
+        let out = bc1::assemble(&lanes, &w, &q, &bc1::IndexHistory::empty());
         assert!(out.unfitted_blocks > 0);
-        assert!(
-            bc1::decode_with_history(&stream, blocks, &w, &q, &bc1::IndexHistory::empty()).is_err()
-        );
+        assert!(bc1::decode(&stream, blocks, &w, &q, &bc1::IndexHistory::empty()).is_err());
         got.push(format!(
             "{seed}:{blocks}:{}",
             hex(&Sha256::digest(&out.blocks))
@@ -377,24 +375,6 @@ fn golden_hashes() {
         return;
     }
     assert_eq!(got, want);
-}
-
-#[test]
-fn default_tables_load() {
-    let w = Window::default_table();
-    assert!(w.fitted_count() >= 16);
-    let q = QuadTable::default_table();
-    let mut seen = std::collections::HashSet::new();
-    for (i, c) in q.codes.iter().enumerate() {
-        if q.known[i] {
-            assert!(seen.insert(*c), "known codebook entries must be distinct");
-        }
-    }
-    assert_eq!(q.known.iter().filter(|&&known| known).count(), 256);
-    // symbols 0-3 are the uniform quadrants, code = sym ^ 2 (measured exactly)
-    for (s, code) in q.codes.iter().take(4).enumerate() {
-        assert_eq!(*code, [(s ^ 2) as u8; 4]);
-    }
 }
 
 #[test]
@@ -440,11 +420,15 @@ fn bc1_lane1_index_reference() {
             })
             .collect();
         let stream = encode::encode_lanes(&bc1::BC1_ALPHABET_BITS, &lanes).unwrap();
+        // The quadrant codes of ranks 0-5 as the format has them.
+        let mut codes = [[0; 4]; 256];
+        codes[..6].copy_from_slice(&[[2; 4], [3; 4], [0; 4], [1; 4], [2, 2, 3, 3], [3, 3, 2, 2]]);
         bc1::decode(
             &stream,
             2,
-            &bc1::Window::default_table(),
-            &bc1::QuadTable::default_table(),
+            &test_tables().0,
+            &bc1::QuadTable::from_codes(codes),
+            &bc1::IndexHistory::empty(),
         )
         .unwrap()
         .blocks

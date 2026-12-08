@@ -37,13 +37,12 @@
 //! (every mode but 4 and 5 clears the second set). Anchor indices are written
 //! without their top bit.
 //!
-//! The control codes and the dictionary are constants of the format; the full
-//! tables ship in `data/bc7.json` (see bcpack-rs'
+//! The control codes and the dictionary are constants of the format, which
+//! come from the table file (see [`crate::Tables`] and bcpack-rs'
 //! [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md)).
 
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};
-use serde_json::Value;
 
 /// Subsets per BC7 mode.
 pub const SUBSETS: [u8; 8] = [3, 2, 3, 2, 1, 1, 1, 2];
@@ -225,9 +224,6 @@ pub struct Tables {
     pub dictionary: Vec<(State, Known)>,
 }
 
-/// Default tables, `data/bc7.json`.
-pub const DEFAULT_BC7_JSON: &str = include_str!("../data/bc7.json");
-
 impl Tables {
     pub fn empty() -> Tables {
         Tables {
@@ -239,113 +235,6 @@ impl Tables {
     /// Control code for a control, if the table has it.
     pub fn code_of(&self, c: Control) -> Option<usize> {
         self.control.iter().position(|&x| x == Some(c))
-    }
-
-    /// Parse `data/bc7.json`:
-    ///
-    /// ```text
-    /// { "control": [[E, O, mode, partition, rotation, index_selection], ...],
-    ///   "dictionary": [null | {"subsets": n | null,
-    ///                          "ep": [24 values], "ep_bits": [24 counts],
-    ///                          "ix": [32 values], "ix_bits": [32 counts]}, x255] }
-    /// ```
-    ///
-    /// `ep` is three subsets of R0 R1 G0 G1 B0 B1 A0 A1 (8-bit, top-aligned)
-    /// and `ix` two sets of 16 (4-bit, top-aligned); `*_bits` say how many
-    /// leading bits of each value have been determined.
-    pub fn from_json(text: &str) -> Result<Tables, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("bc7: {e}"))?;
-        let mut t = Tables::empty();
-        let ctl = v["control"].as_array().ok_or("bc7: missing \"control\"")?;
-        for e in ctl {
-            let values = e
-                .as_array()
-                .filter(|a| a.len() == 6)
-                .ok_or("bc7: bad control entry")?;
-            let f: Vec<u64> = values
-                .iter()
-                .map(|x| x.as_u64().ok_or("bc7: non-integer control field"))
-                .collect::<Result<_, _>>()?;
-            if f.len() != 6 || f[0] > 31 || f[1] > 15 || f[2] > 7 {
-                return Err("bc7: bad control entry".into());
-            }
-            let c = Control {
-                mode: f[2] as u8,
-                partition: f[3] as u8,
-                rotation: f[4] as u8,
-                index_selection: f[5] as u8,
-            };
-            if f[3] >> PARTITION_BITS[c.mode as usize] != 0
-                || f[4] > if matches!(c.mode, 4 | 5) { 3 } else { 0 }
-                || f[5] > (c.mode == 4) as u64
-            {
-                return Err(format!("bc7: control {f:?} is not a BC7 header"));
-            }
-            let code = control_code(f[0] as u16, f[1] as u16);
-            if t.control[code].is_some() {
-                return Err(format!("bc7: control code ({}, {}) twice", f[0], f[1]));
-            }
-            t.control[code] = Some(c);
-        }
-        let dict = v["dictionary"]
-            .as_array()
-            .ok_or("bc7: missing \"dictionary\"")?;
-        if dict.len() != DICTIONARY {
-            return Err(format!("bc7: {} dictionary entries, need 255", dict.len()));
-        }
-        let nums = |e: &Value, key: &str, n: usize, lim: u64| -> Result<Vec<u8>, String> {
-            let a = e[key].as_array().filter(|a| a.len() == n);
-            let a = a.ok_or_else(|| format!("bc7: dictionary \"{key}\" needs {n} values"))?;
-            a.iter()
-                .map(|x| match x {
-                    Value::Null => Ok(0),
-                    x => x
-                        .as_u64()
-                        .filter(|&x| x < lim)
-                        .map(|x| x as u8)
-                        .ok_or_else(|| format!("bc7: dictionary \"{key}\" value out of range")),
-                })
-                .collect()
-        };
-        for (k, e) in dict.iter().enumerate() {
-            if e.is_null() {
-                continue;
-            }
-            let (st, kn) = &mut t.dictionary[k];
-            if !e["subsets"].is_null() {
-                let s = e["subsets"]
-                    .as_u64()
-                    .ok_or("bc7: non-integer subset count")?;
-                if !(1..=3).contains(&s) {
-                    return Err(format!("bc7: entry {k} subsets {s}"));
-                }
-                st.subsets = s as u8;
-                kn.subsets = true;
-            }
-            let (ep, eb) = (nums(e, "ep", 24, 256)?, nums(e, "ep_bits", 24, 9)?);
-            let (ix, xb) = (nums(e, "ix", 32, 16)?, nums(e, "ix_bits", 32, 5)?);
-            for j in 0..24 {
-                if e["ep"][j].is_null() && eb[j] != 0 {
-                    return Err("bc7: null endpoint cannot have known bits".into());
-                }
-                st.ep[j / 8][j % 8] = ep[j];
-                kn.ep[j / 8][j % 8] = eb[j];
-            }
-            for j in 0..32 {
-                if e["ix"][j].is_null() && xb[j] != 0 {
-                    return Err("bc7: null index cannot have known bits".into());
-                }
-                st.ix[j / 16][j % 16] = ix[j];
-                kn.ix[j / 16][j % 16] = xb[j];
-            }
-        }
-        Ok(t)
-    }
-
-    /// The tables shipped in `data/bc7.json`.
-    pub fn default_table() -> &'static Tables {
-        static T: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
-        T.get_or_init(|| Tables::from_json(DEFAULT_BC7_JSON).expect("embedded BC7 tables"))
     }
 }
 
@@ -725,12 +614,7 @@ fn dictionary_complete(t: &Tables) -> bool {
                 && k.ix.iter().flatten().all(|&b| b >= 4)
         })
     };
-    static DEFAULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if std::ptr::eq(t, Tables::default_table()) {
-        *DEFAULT.get_or_init(|| check(t))
-    } else {
-        check(t)
-    }
+    check(t)
 }
 
 /// What [`apply`] needs of a control besides its partition.
@@ -1060,7 +944,8 @@ mod tests {
 
     #[test]
     fn complete_dictionary_path_matches_the_tracked_one() {
-        let t = Tables::default_table();
+        let tables = crate::Tables::parse(&crate::encode::synthetic_tables(7)).unwrap();
+        let t = &tables.bc7;
         assert!(dictionary_complete(t));
         let codes: Vec<usize> = (0..512).filter(|&c| t.control[c].is_some()).collect();
         let mut rng = Rng(0xbc7);

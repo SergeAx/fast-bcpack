@@ -24,13 +24,19 @@ pub const TABLES_SIZE: usize = MODELS * BUCKETS * 2
 
 /// The format's constant tables, which every decode reads.
 pub struct Tables {
-    pub(crate) window: bc1::Window,
-    pub(crate) quads: bc1::QuadTable,
-    pub(crate) history: bc1::IndexHistory,
-    pub(crate) bcn: [bcn::Tables; 3],
+    #[doc(hidden)]
+    pub window: bc1::Window,
+    #[doc(hidden)]
+    pub quads: bc1::QuadTable,
+    #[doc(hidden)]
+    pub history: bc1::IndexHistory,
+    #[doc(hidden)]
+    pub bcn: [bcn::Tables; 3],
     pub(crate) packed: [Option<bcn::Packed>; 3],
-    pub(crate) bc6h: bc6h::Tables,
-    pub(crate) bc7: bc7::Tables,
+    #[doc(hidden)]
+    pub bc6h: bc6h::Tables,
+    #[doc(hidden)]
+    pub bc7: bc7::Tables,
 }
 
 struct Reader<'a>(&'a [u8]);

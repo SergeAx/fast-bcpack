@@ -31,6 +31,11 @@ fn window() -> bc1::Window {
 fn quads() -> bc1::QuadTable {
     bc1::QuadTable::from_codes([[0; 4]; 256])
 }
+fn history() -> bc1::IndexHistory {
+    let mut h = bc1::IndexHistory::empty();
+    h.known = [true; 256];
+    h
+}
 fn bcn_tables(mode: Mode) -> bcn::Tables {
     let mut t = bcn::Tables::empty(bcn::Layout::of(mode).unwrap());
     t.pairs = bcn::PairTable::from_pairs([[0; 2]; 64]);
@@ -77,11 +82,13 @@ fn high_level_decoders_refuse_unknown_tables_and_controls() {
     s[0][0] = 1;
     let mut w = window();
     w.fitted = [false; 256];
-    assert!(bc1::decode(&stream(Mode::Bc1, s.clone()), 1, &w, &quads()).is_err());
-    assert!(bcpack::decode_chunk(Mode::Bc1, &stream(Mode::Bc1, s), 1, &w, &quads()).is_err());
+    assert!(bc1::decode(&stream(Mode::Bc1, s.clone()), 1, &w, &quads(), &history()).is_err());
+    let mut t = bcpack::Tables::parse(&encode::synthetic_tables(1)).unwrap();
+    t.window = w;
+    assert!(bcpack::decode_chunk(Mode::Bc1, &stream(Mode::Bc1, s), 1, &t).is_err());
     let mut s = rows(Mode::Bc1, 1);
     s[1][0] = 1;
-    assert!(bc1::decode_with_history(
+    assert!(bc1::decode(
         &stream(Mode::Bc1, s),
         1,
         &window(),
@@ -124,36 +131,10 @@ fn bc1_unknown_endpoint_and_index_chains_are_independent() {
     let l = bc1::decode_symbols(&stream(Mode::Bc1, s), 4).unwrap();
     let mut w = window();
     w.fitted[1] = false;
-    assert_eq!(bc1::assemble(&l, &w, &quads()).unfitted_blocks, 1);
-}
-
-#[test]
-fn bc7_json_requires_exact_types_and_known_values() {
-    let doc = serde_json::json!({"control":[[0,0,6,0,0,0]],"dictionary":vec![serde_json::Value::Null;255]});
-    assert!(bc7::Tables::from_json(&doc.to_string()).is_ok());
-    let mut bad = doc.clone();
-    bad["control"][0] = serde_json::json!([0, 0, 6, 0, 0, 0, null]);
-    assert!(bc7::Tables::from_json(&bad.to_string()).is_err());
-    for subsets in [
-        serde_json::json!("1"),
-        serde_json::json!(-1),
-        serde_json::json!(true),
-    ] {
-        let mut bad = doc.clone();
-        bad["dictionary"][0] = serde_json::json!({"subsets":subsets,"ep":vec![0;24],"ep_bits":vec![0;24],"ix":vec![0;32],"ix_bits":vec![0;32]});
-        assert!(bc7::Tables::from_json(&bad.to_string()).is_err());
-    }
-    for ep in [true, false] {
-        let mut bad = doc.clone();
-        let mut e = serde_json::json!({"subsets":1,"ep":vec![0;24],"ep_bits":vec![8;24],"ix":vec![0;32],"ix_bits":vec![4;32]});
-        if ep {
-            e["ep"][0] = serde_json::Value::Null;
-        } else {
-            e["ix"][0] = serde_json::Value::Null;
-        }
-        bad["dictionary"][0] = e;
-        assert!(bc7::Tables::from_json(&bad.to_string()).is_err());
-    }
+    assert_eq!(
+        bc1::assemble(&l, &w, &quads(), &history()).unfitted_blocks,
+        1
+    );
 }
 
 #[test]
@@ -177,7 +158,7 @@ fn flushed_entropy_fragments_must_converge() {
 
 #[test]
 fn missing_bc1_quadrants_refuse_and_propagate_only_indices() {
-    let mut q = bc1::QuadTable::default_table();
+    let mut q = quads();
     for rank in [229, 235, 247, 248] {
         q.known[rank] = false;
         let mut s = rows(Mode::Bc1, 3);
@@ -191,24 +172,12 @@ fn missing_bc1_quadrants_refuse_and_propagate_only_indices() {
         s[1][2] = x as u16;
         let raw = stream(Mode::Bc1, s);
         let lanes = bc1::decode_symbols(&raw, 3).unwrap();
-        assert_eq!(bc1::assemble(&lanes, &window(), &q).unfitted_blocks, 2);
-        assert!(bc1::decode(&raw, 3, &window(), &q).is_err());
+        assert_eq!(
+            bc1::assemble(&lanes, &window(), &q, &history()).unfitted_blocks,
+            2
+        );
+        assert!(bc1::decode(&raw, 3, &window(), &q, &history()).is_err());
         // A caller-authored known table remains usable; no global rank blacklist.
-        assert!(bc1::decode(&raw, 3, &window(), &quads()).is_ok());
+        assert!(bc1::decode(&raw, 3, &window(), &quads(), &history()).is_ok());
     }
-}
-
-#[test]
-fn bc1_quad_json_preserves_unknown_and_rejects_duplicates() {
-    let mut entries = (0..256)
-        .map(|s| serde_json::json!({"sym":s,"codes":[0,0,0,0]}))
-        .collect::<Vec<_>>();
-    entries[1]["codes"] = serde_json::Value::Null;
-    let q = bc1::QuadTable::from_json(&serde_json::json!({"entries":entries}).to_string()).unwrap();
-    assert!(!q.known[1]);
-    assert!(q.known[0]);
-    entries[1]["sym"] = serde_json::json!(0);
-    assert!(
-        bc1::QuadTable::from_json(&serde_json::json!({"entries":entries}).to_string()).is_err()
-    );
 }

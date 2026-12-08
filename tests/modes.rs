@@ -145,52 +145,9 @@ fn bc7_mode6_by_hand() {
 }
 
 #[test]
-fn shipped_tables_load() {
-    for mode in [Mode::Bc3, Mode::Bc4, Mode::Bc5] {
-        let t = Tables::default_for(mode).unwrap();
-        // the pair tables are complete bijections
-        let mut seen = std::collections::HashSet::new();
-        for s in 0..64 {
-            assert!(t.pairs.known[s]);
-            assert!(seen.insert(t.pairs.pairs[s]));
-        }
-        if mode == Mode::Bc3 {
-            let mut seen_q = std::collections::HashSet::new();
-            for s in 0..256 {
-                assert!(t.quads.known[s]);
-                assert!(seen_q.insert(t.quads.quads[s]));
-            }
-        }
-        assert_eq!(t.dictionary.len(), 255);
-        for (k, &(_, unk)) in t.dictionary.iter().enumerate() {
-            assert_eq!(
-                unk,
-                bcn::Unknown::default(),
-                "{} dictionary entry {k} has unknown fields",
-                mode.name()
-            );
-        }
-    }
-    let t = bc7::Tables::default_table();
-    let known: Vec<Control> = t.control.iter().flatten().copied().collect();
-    let distinct: std::collections::HashSet<Control> = known.iter().copied().collect();
-    assert_eq!(known.len(), distinct.len());
-    assert_eq!(known.len(), 285);
-    for c in &known {
-        assert!(Control::all().contains(c));
-    }
-    assert_eq!(t.dictionary.len(), 255);
-    for (k, (st, kn)) in t.dictionary.iter().enumerate() {
-        assert_eq!(st.subsets, 1, "bc7 dictionary entry {k} subsets");
-        assert!(kn.subsets, "bc7 dictionary entry {k} kn.subsets");
-        assert_eq!(kn.ep, [[8; 8]; 3], "bc7 dictionary entry {k} kn.ep");
-        assert_eq!(kn.ix, [[4; 16]; 2], "bc7 dictionary entry {k} kn.ix");
-    }
-}
-
-#[test]
 fn bc7_dictionary_multiset_not_unfitted() {
-    let t = bc7::Tables::default_table();
+    let tables = bcpack::Tables::parse(&bcpack::encode::synthetic_tables(5)).unwrap();
+    let t = &tables.bc7;
     let c7 = Control {
         mode: 7,
         partition: 0,
@@ -258,17 +215,13 @@ fn bc7_dictionary_multiset_not_unfitted() {
 
 #[test]
 fn synthetic_streams_round_trip() {
-    let window = bcpack::bc1::Window::default_table();
-    let quads = bcpack::bc1::QuadTable::default_table();
-    for mode in [Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7] {
+    let t = bcpack::Tables::parse(&bcpack::encode::synthetic_tables(6)).unwrap();
+    for (k, mode) in [Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7]
+        .into_iter()
+        .enumerate()
+    {
         for (blocks, fragment) in [(1, 1), (67, 5), (517, 900)] {
-            let (mut stream, symbols) = bcpack::encode::synthetic(
-                mode,
-                7,
-                blocks,
-                fragment,
-                bcpack::bc7::Tables::default_table(),
-            );
+            let (mut stream, symbols) = bcpack::encode::synthetic(mode, 7, blocks, fragment, &t);
             let consumed = stream.len();
             stream.extend_from_slice(&[0; 13]);
             let mut expected = lanes(
@@ -280,13 +233,13 @@ fn synthetic_streams_round_trip() {
             assert_eq!(decoded.symbols, expected.symbols);
             assert_eq!(decoded.consumed, consumed);
             let reference = if mode == Mode::Bc7 {
-                let r = bc7::assemble(&expected, bc7::Tables::default_table());
+                let r = bc7::assemble(&expected, &t.bc7);
                 assert_eq!(r.unknown_controls, 0);
                 r.blocks
             } else {
-                bcn::assemble(&expected, Tables::default_for(mode).unwrap()).blocks
+                bcn::assemble(&expected, &t.bcn[k]).blocks
             };
-            let rebuilt = bcpack::decode_chunk(mode, &stream, blocks, &window, &quads).unwrap();
+            let rebuilt = bcpack::decode_chunk(mode, &stream, blocks, &t).unwrap();
             assert_eq!(rebuilt.blocks, reference);
             assert_eq!(rebuilt.blocks.len(), blocks * mode.block_bytes());
             assert_eq!(rebuilt.unfitted_blocks, 0);

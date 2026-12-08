@@ -4,7 +4,6 @@
 // If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
 //! Authored BC6H fixtures; no game data or proprietary preset constants.
 use bcpack::{
-    bc1,
     bc6h::{self, State, Tables},
     encode::{self, Fragment},
     format::{self, Mode},
@@ -45,13 +44,6 @@ fn refs(s: &mut [Vec<u16>], block: usize, ep: usize, ix: usize) {
         s[l][2 * block + 1] = o;
     }
 }
-fn table_doc() -> serde_json::Value {
-    let mut ep = vec![serde_json::Value::Null; 256];
-    let mut ix = ep.clone();
-    ep[0] = serde_json::json!(([[0; 4]; 3]));
-    ix[0] = serde_json::json!(([0; 16]));
-    serde_json::json!({"format":"bcpack-bc6h-tables-v1","endpoints":ep,"indices":ix})
-}
 #[test]
 fn all_modes_partitions_and_neutral_prediction_pack_to_128_bits() {
     for mode in 0..14 {
@@ -87,14 +79,13 @@ fn preset_endpoints_and_indices_are_independent_and_missing_values_refuse() {
         s[15][0] = 10;
         refs(&mut s, 0, ep, ix);
         assert!(bc6h::assemble(&lanes(s.clone()), &Tables::empty()).is_err());
-        let mut doc = table_doc();
+        let mut t = Tables::empty();
         if ep != 0 {
-            doc["endpoints"][ep] = serde_json::json!(([[0x8000; 4]; 3]));
+            t.endpoints[ep] = Some([[0x8000; 4]; 3]);
         }
         if ix != 0 {
-            doc["indices"][ix] = serde_json::json!(([-8; 16]));
+            t.indices[ix] = Some([-8; 16]);
         }
-        let t = Tables::from_json(&doc.to_string()).unwrap();
         assert_eq!(bc6h::assemble(&lanes(s), &t).unwrap().dictionary_refs, 1);
     }
 }
@@ -141,56 +132,10 @@ fn malformed_controls_lanes_sizes_and_padding_are_rejected() {
     assert!(bc6h::pack(10, 1, &State::default()).is_err());
 }
 #[test]
-fn table_json_rejects_invalid_shapes_numbers_and_neutral_state() {
-    assert!(Tables::from_json(&table_doc().to_string()).is_ok());
-    for value in [
-        serde_json::json!(true),
-        serde_json::json!(1.5),
-        serde_json::json!(-1),
-        serde_json::json!(65536),
-        serde_json::json!("1"),
-    ] {
-        let mut d = table_doc();
-        d["endpoints"][1] = serde_json::json!(([[0; 4]; 3]));
-        d["endpoints"][1][0][0] = value;
-        assert!(Tables::from_json(&d.to_string()).is_err());
-    }
-    for value in [
-        serde_json::json!(true),
-        serde_json::json!(1.5),
-        serde_json::json!(-9),
-        serde_json::json!(8),
-        serde_json::json!("1"),
-    ] {
-        let mut d = table_doc();
-        d["indices"][1] = serde_json::json!(([0; 16]));
-        d["indices"][1][0] = value;
-        assert!(Tables::from_json(&d.to_string()).is_err());
-    }
-    for (key, value) in [
-        ("format", serde_json::json!("bad")),
-        ("endpoints", serde_json::json!([])),
-        ("indices", serde_json::json!([])),
-    ] {
-        let mut d = table_doc();
-        d[key] = value;
-        assert!(Tables::from_json(&d.to_string()).is_err());
-    }
-    let mut d = table_doc();
-    d["indices"][0] = serde_json::Value::Null;
-    assert!(Tables::from_json(&d.to_string()).is_err());
-}
-#[test]
 fn high_level_api_supports_neutral_bc6h_blocks() {
     let raw = stream(rows(1));
-    let out = bcpack::decode_chunk(
-        Mode::Bc6h,
-        &raw,
-        1,
-        &bc1::Window::default_table(),
-        &bc1::QuadTable::default_table(),
-    )
-    .unwrap();
+    let t = bcpack::Tables::parse(&encode::synthetic_tables(8)).unwrap();
+    let out = bcpack::decode_chunk(Mode::Bc6h, &raw, 1, &t).unwrap();
     assert_eq!(out.blocks.len(), 16);
     assert_eq!(out.unfitted_blocks, 0);
     assert_eq!(out.consumed, raw.len());
@@ -226,21 +171,19 @@ fn long_chunks_preserve_separate_histories_across_ring_wraps() {
 }
 
 #[test]
-fn default_tables_resolve_every_preset_without_external_files() {
-    let window = bc1::Window::default_table();
-    let quads = bc1::QuadTable::default_table();
-    let tables = Tables::default();
+fn every_preset_resolves_through_the_public_api() {
+    let t = bcpack::Tables::parse(&encode::synthetic_tables(9)).unwrap();
     for slot in 1..=255 {
         for (ep, ix) in [(slot, 0), (0, slot)] {
             let mut s = rows(1);
             s[15][0] = 10;
             refs(&mut s, 0, ep, ix);
             let raw = stream(s);
-            let out = bcpack::decode_chunk(Mode::Bc6h, &raw, 1, &window, &quads).unwrap();
+            let out = bcpack::decode_chunk(Mode::Bc6h, &raw, 1, &t).unwrap();
             assert_eq!(out.blocks.len(), 16);
             assert_eq!(out.unfitted_blocks, 0);
             assert_eq!(out.dictionary_refs, 1);
-            assert_eq!(out.blocks, bc6h::decode(&raw, 16, &tables).unwrap().blocks);
+            assert_eq!(out.blocks, bc6h::decode(&raw, 16, &t.bc6h).unwrap().blocks);
         }
     }
 }

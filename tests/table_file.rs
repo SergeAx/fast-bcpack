@@ -63,18 +63,9 @@ fn decode_checks_its_arguments() {
 #[test]
 fn decode_accepts_zero_padding_only() {
     let tables = Tables::parse(&encode::synthetic_tables(4)).unwrap();
-    let file = encode::synthetic_tables(4);
-    let bc7 = {
-        let mut t = bcpack::bc7::Tables::empty();
-        for (code, c) in t.control.iter_mut().enumerate() {
-            let w = u16::from_le_bytes([file[CONTROLS + 2 * code], file[CONTROLS + 2 * code + 1]]);
-            *c = bcpack::bc7::Control::from_word(w);
-        }
-        t
-    };
     for mode in Mode::ALL {
         let bc = mode.name()[2..3].parse().unwrap();
-        let (stream, _) = encode::synthetic(mode, 4, 300, 64, &bc7);
+        let (stream, _) = encode::synthetic(mode, 4, 300, 64, &tables);
         let mut out = vec![0; 300 * mode.block_bytes()];
         decode(bc, &stream, &mut out, &tables).unwrap();
         let mut again = vec![0; out.len()];
