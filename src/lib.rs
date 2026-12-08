@@ -85,7 +85,7 @@ pub fn decode_chunk_with_bc6h_tables(
     quads: &bc1::QuadTable,
     bc6h_tables: Option<&bc6h::Tables>,
 ) -> Result<DecodedChunk, rans::DecodeError> {
-    match decode_chunk_records(mode, chunk, blocks, window, quads) {
+    match decode_chunk_records(mode, chunk, blocks, window, quads, bc6h_tables) {
         Some(done) => Ok(done),
         None => decode_chunk_lanes(mode, chunk, blocks, window, quads, bc6h_tables),
     }
@@ -150,11 +150,9 @@ fn decode_chunk_records(
     blocks: usize,
     window: &bc1::Window,
     quads: &bc1::QuadTable,
+    bc6h_tables: Option<&bc6h::Tables>,
 ) -> Option<DecodedChunk> {
     use format::Mode;
-    if mode == Mode::Bc6h {
-        return None;
-    }
     let mut records = Vec::new();
     let (consumed, cycles) = rans::decode_records(
         chunk,
@@ -179,6 +177,11 @@ fn decode_chunk_records(
         }
         Mode::Bc7 => {
             let r = bc7::assemble_records(&records, blocks, bc7::Tables::default_table())?;
+            (r.blocks, r.dictionary_refs)
+        }
+        Mode::Bc6h => {
+            let tables = bc6h_tables.unwrap_or_else(|| bc6h::Tables::default_table());
+            let r = bc6h::assemble_records(&records, blocks, tables)?;
             (r.blocks, r.dictionary_refs)
         }
         mode => {
@@ -207,7 +210,7 @@ mod tests {
             bc1::QuadTable::default_table(),
         );
         let mut rng = encode::Rng(0x2ec0);
-        for mode in [Mode::Bc1, Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7] {
+        for mode in Mode::ALL {
             let mut taken = 0;
             for (seed, blocks) in [(1, 1), (2, 17), (3, 256), (4, 1000), (5, 4096)] {
                 let (stream, _) = encode::synthetic(mode, seed, blocks, 300);
@@ -223,7 +226,8 @@ mod tests {
                 inputs.push(padded);
                 for input in &inputs {
                     let lanes = decode_chunk_lanes(mode, input, blocks, &window, &quads, None);
-                    let Some(fast) = decode_chunk_records(mode, input, blocks, &window, &quads)
+                    let Some(fast) =
+                        decode_chunk_records(mode, input, blocks, &window, &quads, None)
                     else {
                         continue;
                     };
