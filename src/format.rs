@@ -121,11 +121,8 @@ impl Mode {
             .ok_or_else(|| crate::rans::DecodeError::Invalid("symbol count overflow".into()))?;
         let lanes = crate::rans::decode_slice(chunk, self.alphabet_bits(), target)?;
         for (lane, &bits) in self.alphabet_bits().iter().enumerate() {
-            if lanes
-                .lane(lane)
-                .iter()
-                .any(|&symbol| symbol >= 1u16 << (bits + 1))
-            {
+            // A max instead of `any`: it vectorizes.
+            if lanes.lane(lane).iter().fold(0, |m, &s| m.max(s)) >= 1u16 << (bits + 1) {
                 return Err(crate::rans::DecodeError::Invalid(format!(
                     "lane {lane}: symbol outside codec alphabet"
                 )));
@@ -192,11 +189,7 @@ pub fn deinterleave(b: u8) -> (u16, u16) {
 #[inline]
 pub fn unzigzag(v: u16) -> i32 {
     let v = v as i32;
-    if v & 1 != 0 {
-        -((v + 1) >> 1)
-    } else {
-        v >> 1
-    }
+    v >> 1 ^ -(v & 1)
 }
 
 /// Signed value -> zigzag code (inverse of [`unzigzag`]).
