@@ -156,12 +156,14 @@ fn rebuild(
     for i in 0..blocks {
         let r = record(i);
         let (mode, part) = (r[30], r[31]);
-        if mode >= 14 || part >= 32 || (mode >= 10 && part != 0) {
+        if mode >= 14 || part >= 32 {
             let code = u16::from(mode) | u16::from(part) << 5;
             return Err(invalid(format!(
                 "BC6H undefined control {code} at block {i}"
             )));
         }
+        // One-region modes have no partition; the SDK decoder ignores the field.
+        let part = if mode >= 10 { 0 } else { part };
         let (ep, ix) = format::references(
             format::interleave(r[0].into(), r[1].into()),
             format::interleave(r[2].into(), r[3].into()),

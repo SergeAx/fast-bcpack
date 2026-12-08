@@ -107,8 +107,23 @@ fn full_anchor_precision_is_kept_for_in_chunk_prediction() {
 }
 
 #[test]
+fn one_region_modes_ignore_the_partition_field() {
+    for mode in 10..14 {
+        let mut s = rows(1);
+        s[15] = vec![mode, 0];
+        let want = bc6h::assemble(&lanes(s.clone()), &Tables::empty())
+            .unwrap()
+            .blocks;
+        for partition in 1..32 {
+            s[15][1] = partition;
+            let got = bc6h::assemble(&lanes(s.clone()), &Tables::empty()).unwrap();
+            assert_eq!(got.blocks, want, "mode {mode}, partition {partition}");
+        }
+    }
+}
+#[test]
 fn malformed_controls_lanes_sizes_and_padding_are_rejected() {
-    for control in [(14, 0), (10, 1), (0, 32)] {
+    for control in [(14, 0), (13, 32), (0, 32)] {
         let mut s = rows(1);
         s[15] = vec![control.0, control.1];
         assert!(bc6h::assemble(&lanes(s), &Tables::empty()).is_err());
