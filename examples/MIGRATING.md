@@ -19,7 +19,7 @@ In the crate that holds the module:
 
 ```toml
 [dependencies]
-fast-bcpack = { git = "https://github.com/SergeAx/fast-bcpack" }
+fast-bcpack = "0.1"
 ```
 
 ## 2. Replace the module
