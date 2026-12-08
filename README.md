@@ -29,6 +29,8 @@ let tables = tables.with_bc2(&BC2_RANK, &BC2_DICTIONARY)?; // [[u8; 4]; 256], [(
 
 `decode_chunk` decodes the same streams and also reports what the chunk used, for diagnostics.
 
+A port with a BCPack decoder of its own can swap it for this crate without touching its callers: see [examples/MIGRATING.md](examples/MIGRATING.md).
+
 ## Speed
 
 475 texture requests from a retail title (every 32nd of 15,188 recorded), decoded on a Ryzen 5 3500X with Rust 1.100, every output byte matching larp's decoder:
