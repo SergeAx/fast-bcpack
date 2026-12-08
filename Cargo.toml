@@ -1,6 +1,6 @@
 [package]
 name = "fast-bcpack"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Sergey Aksenov <sergeax@gmail.com>"]
 edition = "2021"
 rust-version = "1.88"
