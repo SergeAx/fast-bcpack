@@ -13,7 +13,8 @@
 //!
 //! Two parts are not in the published Verilog and were established on retail
 //! data (exact convergence on every lane of 15,000 sampled chunks, and every
-//! structural variant fails, see `docs/BCPACK_SPEC.md`):
+//! structural variant fails, see bcpack-rs'
+//! [spec](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/BCPACK_SPEC.md)):
 //!
 //! * feeder: in phase 0 of each clock, lanes that request a byte are served
 //!   from the single stream in lane order, at most [`FEED_WINDOW`] bytes per

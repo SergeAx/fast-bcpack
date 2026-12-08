@@ -251,7 +251,7 @@ fn rebuild(
                 let slot = reference - i;
                 if !known[slot][k] {
                     return Err(invalid(format!(
-                        "BC6H {what} preset {slot} unavailable at block {i}; supply --bc6h-tables"
+                        "BC6H {what} preset {slot} unavailable at block {i}"
                     )));
                 }
             }

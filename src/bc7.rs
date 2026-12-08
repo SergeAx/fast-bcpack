@@ -38,7 +38,8 @@
 //! without their top bit.
 //!
 //! The control codes and the dictionary are constants of the format; the full
-//! tables ship in `data/bc7.json` (see `docs/findings/bc345-bc7.md`).
+//! tables ship in `data/bc7.json` (see bcpack-rs'
+//! [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md)).
 
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};

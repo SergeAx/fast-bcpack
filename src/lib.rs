@@ -27,33 +27,23 @@
 //! * [`bcn`]: lane symbols -> BC3, BC4 and BC5 blocks;
 //! * [`bc6h`]: native BC6H reconstruction with caller-supplied preset histories;
 //! * [`bc7`]: lane symbols -> BC7 blocks (plus block pack/unpack);
-//! * [`pixels`]: BC1/BC3/BC4/BC5/BC7 blocks -> RGBA8 pixels;
-//! * [`ttpf`]: RDS5 texture stores, Gfx10 detiling, DDS and PNG output;
 //! * [`encode`]: a synthetic encoder used by the tests;
 //! * [`tables`]: the exact model tables, generated from Microsoft's
 //!   MIT-licensed `silicon-rans` Verilog.
 //!
-//! See `docs/BCPACK_SPEC.md` and `docs/findings/bc345-bc7.md` for the format
-//! and the evidence behind it.
+//! See bcpack-rs' [spec](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/BCPACK_SPEC.md) and
+//! [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md) for the format and the evidence
+//! behind it.
 
 pub mod bc1;
 pub mod bc6h;
 mod bc6h_layout;
-mod bc6h_pixels;
 pub mod bc7;
 pub mod bcn;
 pub mod encode;
 pub mod format;
-pub mod pixels;
 pub mod rans;
 pub mod tables;
-#[cfg(feature = "ttpf")]
-pub mod ttpf;
-
-#[cfg(feature = "ttpf")]
-mod texture;
-#[cfg(feature = "ttpf")]
-pub use texture::*;
 
 /// A decoded chunk in stored block order, including entropy and rebuild diagnostics.
 pub struct DecodedChunk {

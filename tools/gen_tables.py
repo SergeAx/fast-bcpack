@@ -10,12 +10,8 @@ usage: python3 -I tools/gen_tables.py path/to/silicon-rans/mdu_minirans.v
 Source: https://github.com/microsoft/silicon-rans (mdu_minirans.v, MIT License,
 Copyright (c) Microsoft Corporation; see THIRD_PARTY_NOTICES.md).
 
-Writes:
-  src/tables.rs            Rust constants
-  python/bcpack_tables.py     the same tables for the Python reference decoder
-
-Both files carry a SHA-256 over a canonical serialisation of the five tables,
-and the test suites recompute it, so a hand edit is caught. The tables are
+Writes src/tables.rs. It carries a SHA-256 over a canonical serialisation of
+the five tables, and the tests recompute it, so a hand edit is caught. The tables are
 never typed by hand.
 """
 import hashlib
@@ -87,19 +83,6 @@ def main():
             rs.append("    ],")
         rs.append("];")
     open(os.path.join(ROOT, "src", "tables.rs"), "w").write("\n".join(rs) + "\n")
-    py = ["# " + l for l in CREDIT.split("\n")]
-    py += ['"""' + HEADER + '\n"""', "", 'TABLES_SHA256 = "%s"' % h, ""]
-    for n in NAMES:
-        py.append("%s = [" % n.upper())
-        for e in range(9):
-            py.append("    [")
-            for q in range(16):
-                v = t[n][(e * 16 + q) * 10:(e * 16 + q) * 10 + 10]
-                py.append("        [%s]," % ", ".join(map(str, v)))
-            py.append("    ],")
-        py.append("]")
-        py.append("")
-    open(os.path.join(ROOT, "python", "bcpack_tables.py"), "w").write("\n".join(py))
     print("tables sha256", h)
 
 

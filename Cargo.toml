@@ -5,28 +5,13 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Decoder for Xbox Series BCPack (MDU rANS) BC1, BC3, BC4, BC5, BC6H and BC7 texture streams"
 repository = "https://github.com/Ahmet-Dedeler/bcpack-rs"
-include = ["src/**", "data/**", "python/**", "docs/**", "tests/**", "tools/**", "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE-*", "!**/__pycache__/**", "!**/*.pyc"]
+include = ["src/**", "data/**", "examples/**", "tests/**", "tools/gen_tables.py", "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE-*"]
 
 [lib]
 name = "bcpack"
 path = "src/lib.rs"
 
-[[bin]]
-name = "bcpack"
-path = "src/main.rs"
-required-features = ["cli"]
-
-[features]
-default = ["cli"]
-# RDS5 (.ttpf) store reader, Gfx10 detiling, whole-texture decode and PNG output.
-ttpf = ["dep:flate2", "dep:png"]
-# The `bcpack` command-line tool.
-cli = ["ttpf", "dep:rayon"]
-
 [dependencies]
-flate2 = { version = "1.1", optional = true }
-png = { version = "0.18", optional = true }
-rayon = { version = "1.10", optional = true }
 serde_json = "1.0"
 
 [dev-dependencies]

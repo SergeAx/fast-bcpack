@@ -1,9 +1,3 @@
 /target
-*.dds
-*.png
 *.bin
-*.ttpf
-*.rpf
-__pycache__/
-*.pyc
 .DS_Store

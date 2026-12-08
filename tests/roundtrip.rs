@@ -397,40 +397,6 @@ fn default_tables_load() {
     }
 }
 
-/// Writes tests/vectors/*.json for python/bcpack.py selftest (run with BCPACK_BLESS=1).
-#[test]
-fn python_vectors() {
-    let (w, q) = test_tables();
-    for &(seed, blocks) in &[(11u64, 64usize), (12, 700)] {
-        let (stream, syms) = encode::synthetic_bc1(seed, blocks, 150);
-        // Historical hashes describe diagnostic assembly with unknown index presets.
-        let lanes = bc1::decode_symbols(&stream, blocks).unwrap();
-        let out = bc1::assemble_with_history(&lanes, &w, &q, &bc1::IndexHistory::empty());
-        assert!(out.unfitted_blocks > 0);
-        assert!(
-            bc1::decode_with_history(&stream, blocks, &w, &q, &bc1::IndexHistory::empty()).is_err()
-        );
-        let path = format!(
-            "{}/tests/vectors/synthetic_{seed}.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let doc = serde_json::json!({
-            "about": "synthetic BCPack BC1 stream from src/encode.rs; bc1_sha256 uses the test tables of tests/roundtrip.rs",
-            "blocks": blocks,
-            "chunk_hex": hex(&stream),
-            "symbols": syms,
-            "bc1_sha256": hex(&Sha256::digest(&out.blocks)),
-        });
-        if std::env::var("BCPACK_BLESS").is_ok() {
-            std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
-        } else {
-            let have: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(have, doc, "{path} is stale (BCPACK_BLESS=1 cargo test)");
-        }
-    }
-}
-
 #[test]
 fn validation_and_error_guards() {
     // alphabet_bits > 8 must be rejected cleanly
@@ -453,32 +419,6 @@ fn validation_and_error_guards() {
     assert!(encode::encode_fragment(7, &bad_z).is_err());
     assert!(encode::encode_lanes(&[7], &[]).is_err());
     assert!(encode::interleave(&[7, 7], 1, &[vec![]]).is_err());
-}
-
-#[cfg(feature = "ttpf")]
-#[test]
-fn ttpf_codec_mask_high_file_offset_and_mip_bounds() {
-    // Entry 0 sits at file_off = 0x1_0000_0000 (bit 24 set in `a`) with CODEC_BC1 (0x04).
-    // Bits 24..25 belong to file_off, so codec must stay 0x04, not 0x05.
-    let mut data = vec![0u8; 0x18 + 16];
-    data[..4].copy_from_slice(b"RDS5");
-    data[4..8].copy_from_slice(&3u32.to_le_bytes());
-    let a0: u32 = (1u32 << 24) | ((bcpack::ttpf::CODEC_BC1 as u32) << 24);
-    let a1: u32 = (1u32 << 24) | 1u32;
-    data[0x18..0x1C].copy_from_slice(&a0.to_le_bytes());
-    data[0x1C..0x20].copy_from_slice(&0u32.to_le_bytes());
-    data[0x20..0x24].copy_from_slice(&a1.to_le_bytes());
-    data[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
-    let chunk = bcpack::ttpf::Chunk::from_words(0, a0, 0, a1, 1).unwrap();
-    assert_eq!(chunk.file_off, 0x1_0000_0000);
-    assert_eq!(chunk.codec, bcpack::ttpf::CODEC_BC1);
-    // Address decoding is independent of storage bounds; the truncated file is invalid.
-    assert!(bcpack::ttpf::Store::from_bytes(data).is_err());
-
-    // Invalid mip inputs must return None, not panic on shift overflow
-    assert!(bcpack::ttpf::mip_chain_bc1(0, 0, 64, 1).is_none());
-    assert!(bcpack::ttpf::mip_chain_bc1(0, 64, 0, 1).is_none());
-    assert!(bcpack::ttpf::mip_chain_bc1(0, 64, 64, 33).is_none());
 }
 
 /// BC1 lane 1 is the index reference and the endpoint reference is that

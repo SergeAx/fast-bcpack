@@ -8,7 +8,6 @@ use bcpack::{
     bc6h::{self, State, Tables},
     encode::{self, Fragment},
     format::{self, Mode},
-    pixels,
     rans::LaneOutput,
 };
 
@@ -80,10 +79,6 @@ fn simple_mode_11_has_authored_literal_bits_and_zero_hdr() {
     let mut expected = [0; 16];
     expected[0] = 3;
     assert_eq!(block, expected);
-    assert_eq!(pixels::bc6h_block_half(&block, false), [[0; 3]; 16]);
-    assert_eq!(pixels::bc6h_block_half(&block, true), [[0; 3]; 16]);
-    let rgba = pixels::blocks_to_rgba(Mode::Bc6h, false, &block, 1, 1, 4, 4).unwrap();
-    assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
 }
 #[test]
 fn preset_endpoints_and_indices_are_independent_and_missing_values_refuse() {
@@ -200,128 +195,6 @@ fn high_level_api_supports_neutral_bc6h_blocks() {
     assert_eq!(out.unfitted_blocks, 0);
     assert_eq!(out.consumed, raw.len());
 }
-#[test]
-fn signed_unsigned_hdr_and_reserved_modes() {
-    let mut word = 3u128; // mode 11 explicit 10-bit endpoints
-    for at in [5, 15, 25, 35, 45, 55] {
-        word |= 512u128 << at;
-    }
-    let block = word.to_le_bytes();
-    let unsigned = pixels::bc6h_block_half(&block, false);
-    let signed = pixels::bc6h_block_half(&block, true);
-    assert!(unsigned.iter().flatten().all(|&v| v & 0x8000 == 0));
-    assert!(signed.iter().flatten().all(|&v| v & 0x8000 != 0));
-    let rgba = pixels::blocks_to_rgba(Mode::Bc6h, true, &block, 1, 1, 3, 2).unwrap();
-    assert_eq!(rgba.len(), 24);
-    assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
-    for reserved in [19, 23, 27, 31] {
-        let mut b = [0; 16];
-        b[0] = reserved;
-        assert_eq!(pixels::bc6h_block_half(&b, false), [[0; 3]; 16]);
-    }
-    assert!(pixels::blocks_to_rgba(Mode::Bc6h, false, &[0; 15], 1, 1, 4, 4).is_err());
-    assert!(pixels::blocks_to_rgba(Mode::Bc6h, false, &block, 1, 1, 5, 4).is_err());
-}
-#[cfg(feature = "ttpf")]
-#[test]
-fn dds_keeps_bc6h_typeless_unsigned_and_signed_identity() {
-    for dxgi in [94, 95, 96] {
-        let d = bcpack::ttpf::dds(&[3; 16], 4, 4, dxgi).unwrap();
-        assert_eq!(&d[84..88], b"DX10");
-        assert_eq!(u32::from_le_bytes(d[128..132].try_into().unwrap()), dxgi);
-        assert_eq!(&d[148..], &[3; 16]);
-    }
-}
-
-#[test]
-fn tiny_negative_hdr_values_round_to_positive_zero() {
-    // Mode 14: base = -1, delta = 0 in each channel. The final signed
-    // unquantization truncates the tiny negative value to +0 half bits.
-    let word = 15u128
-        | (1023 << 5)
-        | (1023 << 15)
-        | (1023 << 25)
-        | (63u128 << 39)
-        | (63u128 << 49)
-        | (63u128 << 59);
-    assert_eq!(
-        pixels::bc6h_block_half(&word.to_le_bytes(), true),
-        [[0; 3]; 16]
-    );
-}
-
-#[cfg(feature = "cli")]
-#[test]
-fn cli_table_flag_environment_precedence_and_refusal_preserve_output() {
-    use std::{fs, process::Command};
-    let dir = std::env::temp_dir().join(format!("bcpack-bc6h-cli-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let mut s = rows(1);
-    s[15][0] = 10;
-    refs(&mut s, 0, 1, 0);
-    fs::write(dir.join("source.chunk"), stream(s)).unwrap();
-    fs::write(dir.join("out.bc6h"), b"keep").unwrap();
-    let run = |args: &[&str], env: Option<&str>| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_bcpack"));
-        c.args(args)
-            .current_dir(&dir)
-            .env_remove("BCPACK_BC6H_TABLES");
-        if let Some(v) = env {
-            c.env("BCPACK_BC6H_TABLES", v);
-        }
-        c.output().unwrap()
-    };
-    let base = ["decode-bc6h", "source.chunk", "1", "out.bc6h"];
-    let bundled = run(&base, None);
-    assert!(
-        bundled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&bundled.stderr)
-    );
-    assert_eq!(fs::read(dir.join("out.bc6h")).unwrap().len(), 16);
-    // An explicit partial override must fail rather than borrowing a bundled entry.
-    fs::write(dir.join("out.bc6h"), b"keep").unwrap();
-    fs::write(dir.join("partial.json"), table_doc().to_string()).unwrap();
-    let refused = run(
-        &[
-            "decode-bc6h",
-            "source.chunk",
-            "1",
-            "out.bc6h",
-            "--bc6h-tables",
-            "partial.json",
-        ],
-        None,
-    );
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("endpoint preset 1 unavailable"));
-    assert_eq!(fs::read(dir.join("out.bc6h")).unwrap(), b"keep");
-    let mut doc = table_doc();
-    doc["endpoints"][1] = serde_json::json!(([[0x8000; 4]; 3]));
-    fs::write(dir.join("tables.json"), doc.to_string()).unwrap();
-    let flagged = run(
-        &[
-            "decode-bc6h",
-            "source.chunk",
-            "1",
-            "out.bc6h",
-            "--bc6h-tables",
-            "tables.json",
-        ],
-        Some("does-not-exist"),
-    );
-    assert!(
-        flagged.status.success(),
-        "{}",
-        String::from_utf8_lossy(&flagged.stderr)
-    );
-    assert_eq!(fs::read(dir.join("out.bc6h")).unwrap().len(), 16);
-    assert!(run(&base, Some("tables.json")).status.success());
-    fs::write(dir.join("tables.json"), vec![b' '; 1024 * 1024 + 1]).unwrap();
-    assert!(!run(&base, Some("tables.json")).status.success());
-    fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn long_chunks_preserve_separate_histories_across_ring_wraps() {
     let count = 600;

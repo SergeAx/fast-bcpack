@@ -33,8 +33,8 @@
 //!
 //! The rank tables and dictionaries are constants of the format. They are not
 //! in the stream; the full tables ship in `data/bc{3,4,5}.json` and each value
-//! still carries a "known" flag for partial custom tables (see
-//! `docs/findings/bc345-bc7.md`).
+//! still carries a "known" flag for partial custom tables (see bcpack-rs'
+//! [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md)).
 
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};
