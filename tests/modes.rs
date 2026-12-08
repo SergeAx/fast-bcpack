@@ -1,14 +1,15 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! BC3, BC4, BC5 and BC7 block rebuild: synthetic checks only (no game bytes).
 
-use bcpack::bc7::{self, Control};
-use bcpack::bcn::{self, Tables};
-use bcpack::encode::Rng;
-use bcpack::format::{self, Mode};
-use bcpack::rans::LaneOutput;
+use fast_bcpack::bc7::{self, Control};
+use fast_bcpack::bcn::{self, Tables};
+use fast_bcpack::encode::Rng;
+use fast_bcpack::format::{self, Mode};
+use fast_bcpack::rans::LaneOutput;
 
 fn lanes(n_lanes: usize, target: usize) -> LaneOutput {
     LaneOutput {
@@ -146,7 +147,7 @@ fn bc7_mode6_by_hand() {
 
 #[test]
 fn bc7_dictionary_multiset_not_unfitted() {
-    let tables = bcpack::Tables::parse(&bcpack::encode::synthetic_tables(5)).unwrap();
+    let tables = fast_bcpack::Tables::parse(&fast_bcpack::encode::synthetic_tables(5)).unwrap();
     let t = &tables.bc7;
     let c7 = Control {
         mode: 7,
@@ -215,13 +216,14 @@ fn bc7_dictionary_multiset_not_unfitted() {
 
 #[test]
 fn synthetic_streams_round_trip() {
-    let t = bcpack::Tables::parse(&bcpack::encode::synthetic_tables(6)).unwrap();
+    let t = fast_bcpack::Tables::parse(&fast_bcpack::encode::synthetic_tables(6)).unwrap();
     for (k, mode) in [Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7]
         .into_iter()
         .enumerate()
     {
         for (blocks, fragment) in [(1, 1), (67, 5), (517, 900)] {
-            let (mut stream, symbols) = bcpack::encode::synthetic(mode, 7, blocks, fragment, &t);
+            let (mut stream, symbols) =
+                fast_bcpack::encode::synthetic(mode, 7, blocks, fragment, &t);
             let consumed = stream.len();
             stream.extend_from_slice(&[0; 13]);
             let mut expected = lanes(
@@ -239,7 +241,7 @@ fn synthetic_streams_round_trip() {
             } else {
                 bcn::assemble(&expected, &t.bcn[k]).blocks
             };
-            let rebuilt = bcpack::decode_chunk(mode, &stream, blocks, &t).unwrap();
+            let rebuilt = fast_bcpack::decode_chunk(mode, &stream, blocks, &t).unwrap();
             assert_eq!(rebuilt.blocks, reference);
             assert_eq!(rebuilt.blocks.len(), blocks * mode.block_bytes());
             assert_eq!(rebuilt.unfitted_blocks, 0);

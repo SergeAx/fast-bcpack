@@ -1,9 +1,10 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! Authored BC1 preset addressing and arithmetic tests.
-use bcpack::{
+use fast_bcpack::{
     bc1::{self, IndexHistory, QuadTable, Window},
     encode, format, rans,
 };

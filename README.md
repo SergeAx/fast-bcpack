@@ -1,14 +1,53 @@
-# bcpack-rs
+# fast-bcpack
 
-Decoder for **BCPack**, the rANS entropy codec that the Xbox Series X|S Media Decompression Unit (MDU) uses for block-compressed (`BC1`-`BC7`) textures. A Rust library that turns a chunk's entropy-coded bytes back into BCn blocks.
+Fast decoder for **BCPack**, the rANS entropy codec that the Xbox Series X|S Media Decompression Unit (MDU) uses for block-compressed (`BC1`-`BC7`) textures. A Rust library that turns a chunk's entropy-coded bytes back into BCn blocks on the CPU, four to five times as fast as the decoder it grew from.
 
-<p align="center">
-  <a href="https://discord.gg/CjcDBg3nf"><img src="https://img.shields.io/badge/Join%20the%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Discord" height="36" /></a>
-  <br />
-  <sub>Questions, previews, bug reports and format research. Come say hi.</sub>
-</p>
+fast-bcpack is a fork of [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler, which worked out the format and wrote the decoder this one is built on. The fork keeps that decoder's structure and tests, rewrites its hot paths, and reads the format's constant tables from the file Xbox ports already ship, so a port can switch to it without converting anything.
 
 Source is offered under `MIT OR Apache-2.0`. The repository contains no game data and none of the format's tables; committed tests use synthetic streams and tables.
+
+## Usage
+
+```toml
+[dependencies]
+fast-bcpack = { git = "https://github.com/SergeAx/fast-bcpack" }
+```
+
+Ports that decode BCPack ship the format's constant tables as one file, `bcpack-tables.bin` (77,982 bytes). Pass it to `Tables::parse`, which checks it, then decode a stream into a buffer whose length gives the block count:
+
+```rust
+let tables = fast_bcpack::Tables::parse(&std::fs::read("bcpack-tables.bin")?)?;
+let mut blocks = vec![0u8; block_count * 16]; // 8 bytes a block for BC1 and BC4
+fast_bcpack::decode(7, &chunk, &mut blocks, &tables)?; // BC number: 1, 3, 4, 5, 6 (BC6H) or 7
+```
+
+`decode_chunk` decodes the same streams and also reports what the chunk used, for diagnostics.
+
+## Speed
+
+475 texture requests from a retail title (every 32nd of 15,188 recorded), decoded on a Ryzen 5 3500X with Rust 1.100, every output byte matching larp's decoder:
+
+| Decoder | All, 1 thread | BC1 | BC7 | All, 6 threads |
+|---|---|---|---|---|
+| bcpack-rs 95da8ca | 37 MB/s | 40 MB/s | 23 MB/s | 99 MB/s |
+| fast-bcpack | 203 MB/s | 231 MB/s | 92 MB/s | 529 MB/s |
+
+That sample has too few BC5 and BC6H requests to time, so they have slices of their own:
+
+| Decoder | BC5, 37 requests | BC6H, 20 requests |
+|---|---|---|
+| bcpack-rs 95da8ca | 49 MB/s | 23 MB/s |
+| fast-bcpack | 203 MB/s | 151 MB/s |
+
+Throughput is of decoded bytes, the median of three interleaved runs. In other sessions bcpack-rs reached 51 MB/s on the same sample; fast-bcpack stays at 198-204 MB/s.
+
+The gains come from:
+
+- stepping all 16 rANS lanes at once in AVX2 vectors, falling back to the scalar decoder for anything unusual and on CPUs without AVX2;
+- writing each decoded symbol straight into a record per block, instead of lane arrays that are gathered back later;
+- rebuilding blocks a word at a time: BC1 endpoints and pixels, BC3/BC4/BC5 half-blocks, BC6H index predictors, BC7 endpoint rows and index sets.
+
+`cargo run --release --example synth_bench` times the decoder on synthetic chunks, with no game data.
 
 ## Status
 
@@ -17,22 +56,12 @@ Source is offered under `MIT OR Apache-2.0`. The repository contains no game dat
 | Part | Status |
 |---|---|
 | Entropy layer (rANS) | **Exact.** Microsoft's MDU tables from the public [`silicon-rans`](https://github.com/microsoft/silicon-rans) Verilog (MIT), a clock-for-clock port of its lane decoder, bytes fed in lane order (8 per clock) with all lanes (12 or 16) in lockstep. Every lane must consume exactly its byte budget and end in a legal state, so a wrong rule fails loudly |
-| BC1 (`bcpack::bc1`) | Endpoint/index presets and quadrant ranks. Pre-chunk index references are reconstructed; incomplete tables refuse the chunks that reach a missing entry. |
-| BC3, BC4, BC5 (`bcpack::bcn`) | Block reconstruction with pair/quadrant ranks and dictionaries. The audit compared 3 BC3, 77 BC4 and 13 BC5 chunks byte for byte with independent SDK results; all agreed. |
-| BC7 (`bcpack::bc7`) | Block reconstruction, controls and dictionary support. All 28 replayed audit chunks agreed byte for byte with independent SDK results. Unknown controls or dictionary precision cause refusal. |
-| BC6H (`bcpack::bc6h`) | Native reconstruction of all 14 modes, endpoint/index prediction and preset histories. |
+| BC1 (`fast_bcpack::bc1`) | Endpoint/index presets and quadrant ranks. Pre-chunk index references are reconstructed; incomplete tables refuse the chunks that reach a missing entry. |
+| BC3, BC4, BC5 (`fast_bcpack::bcn`) | Block reconstruction with pair/quadrant ranks and dictionaries. The audit compared 3 BC3, 77 BC4 and 13 BC5 chunks byte for byte with independent SDK results; all agreed. |
+| BC7 (`fast_bcpack::bc7`) | Block reconstruction, controls and dictionary support. All 28 replayed audit chunks agreed byte for byte with independent SDK results. Unknown controls or dictionary precision cause refusal. |
+| BC6H (`fast_bcpack::bc6h`) | Native reconstruction of all 14 modes, endpoint/index prediction and preset histories. |
 
 High-level `decode` / `decode_chunk` refuse unknown dependencies. Low-level `assemble` remains a diagnostic API: callers must inspect its unknown counts before using the bytes.
-
-## Usage
-
-Ports that decode BCPack ship the format's constant tables as one file, `bcpack-tables.bin` (77,982 bytes). Pass it to `Tables::parse`, then decode a stream into a buffer whose length gives the block count:
-
-```rust
-let tables = bcpack::Tables::parse(&std::fs::read("bcpack-tables.bin")?)?;
-let mut blocks = vec![0u8; block_count * 16]; // 8 bytes a block for BC1 and BC4
-bcpack::decode(7, &chunk, &mut blocks, &tables)?; // BC number: 1, 3, 4, 5, 6 (BC6H) or 7
-```
 
 ## Layout
 
@@ -56,17 +85,11 @@ The tests check the Verilog table checksum, that the reciprocal inverse equals e
 
 ## Credits
 
+- [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler: the format work, the decoder and tests this crate is built on, and the audit against SDK output. Its [spec](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/BCPACK_SPEC.md) and [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md) document the format.
 - Microsoft [`silicon-rans`](https://github.com/microsoft/silicon-rans) (MIT): the reference MDU rANS decoder and its exact model tables. See `THIRD_PARTY_NOTICES.md`. The same design is described in patent US11234023B2.
-- SixNG format notes (holdmysocks, walkthestars, TrinitronClient and contributors): RDS5/ETPF container, chunk table, Gfx10 layouts, BCPack header observations.
-- Xbox2Windows (R0Y00) and MarlomMedeiros' corpus-wide BCPack measurements (issue #15): fixed 8-byte rounds, demand-driven refills, the 2/3-byte length flag, lane-dependent constant models.
-- Leonida (Kam471): per-codec chunk counts and size statistics across all pools.
-
-## Related projects
-
-- [Percy6Stars](https://github.com/Ahmet-Dedeler/Percy6Stars): RPF9/TTPF archive explorer for macOS and Windows
-- [awesome-gta6-reverse-engineering](https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering): every open-source GTA VI reverse engineering project in one list
-- [rage9-re](https://github.com/Ahmet-Dedeler/rage9-re): `script.rpf` and `anim.rpf` decoder with glTF export
-- [bink-player-mac](https://github.com/Ahmet-Dedeler/bink-player-mac): Bink 2 (`.bk2`) video player for macOS
-- [weather-study](https://github.com/Ahmet-Dedeler/weather-study): WebGL2 weather and timecycle visualizer
-
-Questions, previews and format research: [join the Discord](https://discord.gg/CjcDBg3nf).
+- [gta6x](https://github.com/HolyRoses/gta6-explorer) by HolyRoses and [bcdec](https://github.com/iOrange/bcdec) by Sergii "iOrange" Kudlai: the BC6H reconstruction and field layouts. See `THIRD_PARTY_NOTICES.md`.
+- [larp](https://github.com/larpcity/larp) and [Darner](https://git.gtahub.st/TrustNo1/Darner): the `bcpack-tables.bin` layout this crate reads. The speed-ups here were first tried on a rewrite of larp's decoder, then written anew on bcpack-rs' code.
+- Credited by bcpack-rs for the format research:
+  - SixNG format notes (holdmysocks, walkthestars, TrinitronClient and contributors): RDS5/ETPF container, chunk table, Gfx10 layouts, BCPack header observations.
+  - Xbox2Windows (R0Y00) and MarlomMedeiros' corpus-wide BCPack measurements (bcpack-rs issue #15): fixed 8-byte rounds, demand-driven refills, the 2/3-byte length flag, lane-dependent constant models.
+  - Leonida (Kam471): per-codec chunk counts and size statistics across all pools.

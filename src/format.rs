@@ -1,7 +1,8 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! What the BCPack modes share: lane layouts, the two back references of a
 //! block record and the dictionary that stands in for the blocks before the
 //! chunk.

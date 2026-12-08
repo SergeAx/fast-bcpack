@@ -1,11 +1,12 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! Decode speed on synthetic chunks (no game data): `cargo run --release --example synth_bench`.
 //! Prints, per format and chunk size, the lanes alone and the whole chunk decode, best of several.
-use bcpack::format::Mode;
-use bcpack::{decode_chunk, encode, Tables};
+use fast_bcpack::format::Mode;
+use fast_bcpack::{decode_chunk, encode, Tables};
 use std::time::Instant;
 
 fn best(mut f: impl FnMut(), secs: f64) -> f64 {

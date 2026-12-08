@@ -1,7 +1,6 @@
-// bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
-// Source: https://github.com/Ahmet-Dedeler/bcpack-rs
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack in your README.
 //! The format's constant tables as one file, `bcpack-tables.bin`, the way the
 //! ports that decode BCPack (larp, Darner) already ship them.
 

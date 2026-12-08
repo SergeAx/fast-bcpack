@@ -1,9 +1,10 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! Authored BC6H fixtures; no game data or proprietary preset constants.
-use bcpack::{
+use fast_bcpack::{
     bc6h::{self, State, Tables},
     encode::{self, Fragment},
     format::{self, Mode},
@@ -134,8 +135,8 @@ fn malformed_controls_lanes_sizes_and_padding_are_rejected() {
 #[test]
 fn high_level_api_supports_neutral_bc6h_blocks() {
     let raw = stream(rows(1));
-    let t = bcpack::Tables::parse(&encode::synthetic_tables(8)).unwrap();
-    let out = bcpack::decode_chunk(Mode::Bc6h, &raw, 1, &t).unwrap();
+    let t = fast_bcpack::Tables::parse(&encode::synthetic_tables(8)).unwrap();
+    let out = fast_bcpack::decode_chunk(Mode::Bc6h, &raw, 1, &t).unwrap();
     assert_eq!(out.blocks.len(), 16);
     assert_eq!(out.unfitted_blocks, 0);
     assert_eq!(out.consumed, raw.len());
@@ -172,14 +173,14 @@ fn long_chunks_preserve_separate_histories_across_ring_wraps() {
 
 #[test]
 fn every_preset_resolves_through_the_public_api() {
-    let t = bcpack::Tables::parse(&encode::synthetic_tables(9)).unwrap();
+    let t = fast_bcpack::Tables::parse(&encode::synthetic_tables(9)).unwrap();
     for slot in 1..=255 {
         for (ep, ix) in [(slot, 0), (0, slot)] {
             let mut s = rows(1);
             s[15][0] = 10;
             refs(&mut s, 0, ep, ix);
             let raw = stream(s);
-            let out = bcpack::decode_chunk(Mode::Bc6h, &raw, 1, &t).unwrap();
+            let out = fast_bcpack::decode_chunk(Mode::Bc6h, &raw, 1, &t).unwrap();
             assert_eq!(out.blocks.len(), 16);
             assert_eq!(out.unfitted_blocks, 0);
             assert_eq!(out.dictionary_refs, 1);

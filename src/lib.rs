@@ -1,8 +1,9 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
-//! Decoder for Xbox Series BCPack texture streams (BC1, BC3, BC4, BC5, BC6H and BC7).
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
+//! Fast decoder for Xbox Series BCPack texture streams (BC1, BC3, BC4, BC5, BC6H and BC7), a fork of bcpack-rs.
 //!
 //! BCPack is the rANS entropy layer the Xbox Series MDU puts over BCn blocks.
 //! This crate decodes BC1 (`0x04`), BC3 (`0x0C`), BC4 (`0x10`), BC5 (`0x14`),
@@ -11,17 +12,17 @@
 //! (`bcpack-tables.bin`, [`TABLES_SIZE`] bytes):
 //!
 //! ```no_run
-//! let tables = bcpack::Tables::parse(&std::fs::read("bcpack-tables.bin")?)?;
+//! let tables = fast_bcpack::Tables::parse(&std::fs::read("bcpack-tables.bin")?)?;
 //! let chunk = std::fs::read("chunk.bin")?;
 //! let mut blocks = vec![0; 4096 * 8];
-//! bcpack::decode(1, &chunk, &mut blocks, &tables)?;
+//! fast_bcpack::decode(1, &chunk, &mut blocks, &tables)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! Modules:
 //! * [`rans`]: the cycle-level MDU rANS decoder (entropy layer, 12 or 16 lanes);
 //! * [`bc1`]: lane symbols -> BC1 endpoints and index words;
-//! * [`format`]: mode metadata, lane widths, back-references and dictionary addressing;
+//! * [`format`](mod@format): mode metadata, lane widths, back-references and dictionary addressing;
 //! * [`bcn`]: lane symbols -> BC3, BC4 and BC5 blocks;
 //! * [`bc6h`]: native BC6H reconstruction with caller-supplied preset histories;
 //! * [`bc7`]: lane symbols -> BC7 blocks (plus block pack/unpack);

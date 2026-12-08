@@ -1,10 +1,11 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! Authored audit regressions; no game bytes or external decoder tables.
 
-use bcpack::{bc1, bc7, bcn, encode, format::Mode, rans};
+use fast_bcpack::{bc1, bc7, bcn, encode, format::Mode, rans};
 
 fn stream(mode: Mode, rows: Vec<Vec<u16>>) -> Vec<u8> {
     let lanes = rows
@@ -83,9 +84,9 @@ fn high_level_decoders_refuse_unknown_tables_and_controls() {
     let mut w = window();
     w.fitted = [false; 256];
     assert!(bc1::decode(&stream(Mode::Bc1, s.clone()), 1, &w, &quads(), &history()).is_err());
-    let mut t = bcpack::Tables::parse(&encode::synthetic_tables(1)).unwrap();
+    let mut t = fast_bcpack::Tables::parse(&encode::synthetic_tables(1)).unwrap();
     t.window = w;
-    assert!(bcpack::decode_chunk(Mode::Bc1, &stream(Mode::Bc1, s), 1, &t).is_err());
+    assert!(fast_bcpack::decode_chunk(Mode::Bc1, &stream(Mode::Bc1, s), 1, &t).is_err());
     let mut s = rows(Mode::Bc1, 1);
     s[1][0] = 1;
     assert!(bc1::decode(
@@ -122,10 +123,10 @@ fn bc1_unknown_endpoint_and_index_chains_are_independent() {
     // Only block 0's endpoint is unknown. Block 1's endpoint is independent,
     // block 2 reads only block 0's known index state; block 3 reads block 1's endpoint.
     s[0][0] = 1;
-    let (d, x) = bcpack::format::reference_codes(0, 2);
+    let (d, x) = fast_bcpack::format::reference_codes(0, 2);
     s[0][2] = d as u16;
     s[1][2] = x as u16;
-    let (d, x) = bcpack::format::reference_codes(2, 0);
+    let (d, x) = fast_bcpack::format::reference_codes(2, 0);
     s[0][3] = d as u16;
     s[1][3] = x as u16;
     let l = bc1::decode_symbols(&stream(Mode::Bc1, s), 4).unwrap();
@@ -164,10 +165,10 @@ fn missing_bc1_quadrants_refuse_and_propagate_only_indices() {
         let mut s = rows(Mode::Bc1, 3);
         s[8][0] = rank as u16;
         // Block 1 refers only to block 0's index, block 2 only to its endpoint.
-        let (d, x) = bcpack::format::reference_codes(0, 1);
+        let (d, x) = fast_bcpack::format::reference_codes(0, 1);
         s[0][1] = d as u16;
         s[1][1] = x as u16;
-        let (d, x) = bcpack::format::reference_codes(2, 0);
+        let (d, x) = fast_bcpack::format::reference_codes(2, 0);
         s[0][2] = d as u16;
         s[1][2] = x as u16;
         let raw = stream(Mode::Bc1, s);

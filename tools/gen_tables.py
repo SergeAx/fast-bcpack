@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
+# fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 # bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 # Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+# If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 """Generate the MDU rANS model tables from Microsoft's reference Verilog.
 
 usage: python3 -I tools/gen_tables.py path/to/silicon-rans/mdu_minirans.v
@@ -52,10 +53,11 @@ Index [eab][q][seg]: eab = alphabet bits - 1 (0..8), q = model (0..15),
 seg = 0 for symbol 0, k >= 1 for symbols [2^(k-1), 2^k)."""
 
 
-CREDIT = """bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
+CREDIT = """fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
+bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 SPDX-License-Identifier: MIT OR Apache-2.0
-If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README."""
+If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README."""
 
 
 def main():

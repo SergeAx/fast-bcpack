@@ -1,7 +1,6 @@
-// bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
-// Source: https://github.com/Ahmet-Dedeler/bcpack-rs
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack in your README.
 //! [`super::decode_lanes_fast`] with the lanes' state in AVX2 vectors.
 //!
 //! The clock is the same: feed, hand-off, step, lockstep release. A step only

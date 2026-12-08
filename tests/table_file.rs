@@ -1,8 +1,7 @@
-// bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
-// Source: https://github.com/Ahmet-Dedeler/bcpack-rs
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
-use bcpack::{decode, encode, format::Mode, Tables, TABLES_SIZE};
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack in your README.
+use fast_bcpack::{decode, encode, format::Mode, Tables, TABLES_SIZE};
 
 const RANKS: usize = 128 * 9 * 2;
 const CONTROLS: usize = RANKS + 256 + 64 + 256 + 64 + 64;

@@ -1,14 +1,15 @@
+// fast-bcpack by Sergey Aksenov (https://github.com/SergeAx/fast-bcpack)
 // bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler, https://ahmetdedeler.com)
 // Source: https://github.com/Ahmet-Dedeler/bcpack-rs
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
+// If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! Synthetic round-trip tests, table checksum and golden hashes.
 //! Everything here is generated data; no game bytes.
 
-use bcpack::bc1::{self, QuadTable, Window, BC1_ALPHABET_BITS};
-use bcpack::encode::{self, Fragment};
-use bcpack::rans::{self, DecodeError, SliceSource};
-use bcpack::tables;
+use fast_bcpack::bc1::{self, QuadTable, Window, BC1_ALPHABET_BITS};
+use fast_bcpack::encode::{self, Fragment};
+use fast_bcpack::rans::{self, DecodeError, SliceSource};
+use fast_bcpack::tables;
 use sha2::{Digest, Sha256};
 
 fn hex(b: &[u8]) -> String {
@@ -405,7 +406,7 @@ fn validation_and_error_guards() {
 /// plus lane 0's signed delta (issue #10, tyr0nsur's two-block case).
 #[test]
 fn bc1_lane1_index_reference() {
-    use bcpack::{bc1, encode};
+    use fast_bcpack::{bc1, encode};
     let run = |reference: u16| {
         let lanes: Vec<_> = (0..12)
             .map(|i| {
