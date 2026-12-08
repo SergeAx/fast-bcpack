@@ -141,9 +141,9 @@ fn decode_chunk_lanes(
     })
 }
 
-/// [`decode_chunk`] for BC1 and BC7 through one record per block, where the
-/// lane decoder can give them; `None` sends the chunk down the general path,
-/// which also reports every error.
+/// [`decode_chunk`] through one record per block, where the lane decoder can
+/// give them; `None` sends the chunk down the general path, which also
+/// reports every error.
 fn decode_chunk_records(
     mode: format::Mode,
     chunk: &[u8],
@@ -152,7 +152,7 @@ fn decode_chunk_records(
     quads: &bc1::QuadTable,
 ) -> Option<DecodedChunk> {
     use format::Mode;
-    if !matches!(mode, Mode::Bc1 | Mode::Bc7) {
+    if mode == Mode::Bc6h {
         return None;
     }
     let mut records = Vec::new();
@@ -163,21 +163,28 @@ fn decode_chunk_records(
         mode.symbols_per_block(),
         &mut records,
     )?;
-    let (blocks, dictionary_refs) = if mode == Mode::Bc1 {
-        let r = bc1::assemble_records(
-            &records,
-            blocks,
-            window,
-            quads,
-            bc1::IndexHistory::default_table(),
-        );
-        if r.unfitted_blocks != 0 {
-            return None;
+    let (blocks, dictionary_refs) = match mode {
+        Mode::Bc1 => {
+            let r = bc1::assemble_records(
+                &records,
+                blocks,
+                window,
+                quads,
+                bc1::IndexHistory::default_table(),
+            );
+            if r.unfitted_blocks != 0 {
+                return None;
+            }
+            (r.blocks, r.prestart_refs)
         }
-        (r.blocks, r.prestart_refs)
-    } else {
-        let r = bc7::assemble_records(&records, blocks, bc7::Tables::default_table())?;
-        (r.blocks, r.dictionary_refs)
+        Mode::Bc7 => {
+            let r = bc7::assemble_records(&records, blocks, bc7::Tables::default_table())?;
+            (r.blocks, r.dictionary_refs)
+        }
+        mode => {
+            let r = bcn::assemble_records(&records, blocks, bcn::Tables::default_for(mode)?)?;
+            (r.blocks, r.dictionary_refs)
+        }
     };
     Some(DecodedChunk {
         blocks,
@@ -200,8 +207,8 @@ mod tests {
             bc1::QuadTable::default_table(),
         );
         let mut rng = encode::Rng(0x2ec0);
-        let mut taken = 0;
-        for mode in [Mode::Bc1, Mode::Bc7] {
+        for mode in [Mode::Bc1, Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7] {
+            let mut taken = 0;
             for (seed, blocks) in [(1, 1), (2, 17), (3, 256), (4, 1000), (5, 4096)] {
                 let (stream, _) = encode::synthetic(mode, seed, blocks, 300);
                 let mut inputs = vec![stream.clone(), stream[..stream.len() - 1].to_vec()];
@@ -241,11 +248,14 @@ mod tests {
                     );
                 }
             }
-        }
-        if rans::decode_records(&[0], &[0], 1, 1, &mut Vec::new()).is_some()
-            || cfg!(target_arch = "x86_64")
-        {
-            assert!(taken >= 10, "the record path decoded only {taken} chunks");
+            if rans::decode_records(&[0], &[0], 1, 1, &mut Vec::new()).is_some()
+                || cfg!(target_arch = "x86_64")
+            {
+                assert!(
+                    taken >= 5,
+                    "{mode:?}: the record path decoded only {taken} chunks"
+                );
+            }
         }
     }
 }

@@ -39,6 +39,7 @@
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};
 use serde_json::Value;
+use std::sync::OnceLock;
 
 /// Position on the alpha line -> BC4 3-bit code.
 pub const ALPHA_CODE: [u8; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
@@ -588,6 +589,226 @@ pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
     Rebuilt {
         blocks: out,
         unfitted_blocks: unfitted,
+        dictionary_refs: dict_refs,
+    }
+}
+
+/// [`assemble`] from one record per block (see `rans::decode_records`), each
+/// half-block held as one word; `None` unless every table value is known, so
+/// that no block can be unfitted.
+pub(crate) fn assemble_records(records: &[u8], blocks: usize, t: &Tables) -> Option<Rebuilt> {
+    let built;
+    let p = match Tables::default_for(t.layout.mode) {
+        Some(d) if std::ptr::eq(t, d) => {
+            static PACKED: [OnceLock<Option<Packed>>; 3] =
+                [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+            let slot = match t.layout.mode {
+                Mode::Bc3 => 0,
+                Mode::Bc4 => 1,
+                _ => 2,
+            };
+            PACKED[slot].get_or_init(|| Packed::build(t)).as_ref()?
+        }
+        _ => {
+            built = Packed::build(t)?;
+            &built
+        }
+    };
+    let refs = |r: &[u8; 24]| {
+        format::references(
+            format::interleave(r[0].into(), r[1].into()),
+            format::interleave(r[2].into(), r[3].into()),
+        )
+    };
+    let endpoints = |e0: u8, e1: u8| u64::from(zigzag(e0)) | u64::from(zigzag(e1)) << 8;
+    Some(match t.layout.mode {
+        Mode::Bc4 => {
+            let records = &records.as_chunks::<12>().0[..blocks];
+            rebuild(blocks, [ALPHA], &p.dictionary, |i| {
+                let r = &records[i];
+                let alpha = endpoints(r[2], r[3]) | p.pairs(r, 4);
+                (format::references(r[0], r[1]), [alpha])
+            })
+        }
+        Mode::Bc5 => {
+            let records = &records.as_chunks::<24>().0[..blocks];
+            rebuild(blocks, [ALPHA; 2], &p.dictionary, |i| {
+                let r = &records[i];
+                let red = endpoints(r[4], r[5]) | p.pairs(r, 8);
+                let green = endpoints(r[6], r[7]) | p.pairs(r, 16);
+                (refs(r), [red, green])
+            })
+        }
+        _ => {
+            let records = &records.as_chunks::<24>().0[..blocks];
+            rebuild(blocks, [ALPHA, COLOUR], &p.dictionary, |i| {
+                let r = &records[i];
+                let alpha = endpoints(r[4], r[5]) | p.pairs(r, 6);
+                let c = |o: usize| {
+                    u64::from(zigzag(r[14 + o]) & 31) << 11
+                        | u64::from(zigzag(r[16 + o]) & 63) << 5
+                        | u64::from(zigzag(r[18 + o]) & 31)
+                };
+                let quads =
+                    |k: usize, shift: u32| u64::from(p.quads[usize::from(r[20 + k])]) << shift;
+                let colour = c(0)
+                    | c(1) << 16
+                    | (quads(0, 0) | quads(1, 4) | quads(2, 16) | quads(3, 20)) << 32;
+                (refs(r), [alpha, colour])
+            })
+        }
+    })
+}
+
+struct Packed {
+    /// A pair rank's two residuals as one 6-bit field.
+    pairs: [u8; 64],
+    /// A quadrant rank's residuals at the top-left quadrant of a colour index word.
+    quads: [u32; 256],
+    dictionary: Vec<[u64; 2]>,
+}
+
+impl Packed {
+    fn build(t: &Tables) -> Option<Packed> {
+        let complete = t.pairs.known.iter().all(|&k| k)
+            && (t.layout.colour_ix == 0 || t.quads.known.iter().all(|&k| k))
+            && t.dictionary.iter().all(|(_, u)| !u.any());
+        complete.then(|| Packed {
+            pairs: std::array::from_fn(|s| t.pairs.pairs[s][0] | t.pairs.pairs[s][1] << 3),
+            quads: std::array::from_fn(|s| {
+                let q = t.quads.quads[s].map(u32::from);
+                q[0] | q[1] << 2 | q[2] << 8 | q[3] << 10
+            }),
+            dictionary: t
+                .dictionary
+                .iter()
+                .map(|(st, _)| pack_words(t.layout, st))
+                .collect(),
+        })
+    }
+
+    /// The position residuals of 16 pixels from the 8 pair ranks at `r[from..]`.
+    #[inline]
+    fn pairs<const N: usize>(&self, r: &[u8; N], from: usize) -> u64 {
+        (0..8).fold(0, |acc, k| {
+            acc | u64::from(self.pairs[usize::from(r[from + k] & 63)]) << (16 + 6 * k)
+        })
+    }
+}
+
+#[inline]
+fn zigzag(v: u8) -> u8 {
+    v >> 1 ^ 0u8.wrapping_sub(v & 1)
+}
+
+/// A half-block as one word: its endpoint fields in the low bits, then one
+/// field per pixel position.
+#[derive(Clone, Copy)]
+struct Half {
+    endpoints: u64,
+    /// The top bit of each field: a field-wise add keeps its carries below them.
+    tops: u64,
+    ones: u64,
+    mids: u64,
+    /// Bits that differ between the state and the stored endpoints.
+    flip: u64,
+}
+
+const ALPHA: Half = Half {
+    endpoints: 0xffff,
+    tops: 0x9249_2492_4924_8080,
+    ones: 0x2492_4924_9249_0000,
+    mids: 0x4924_9249_2492_0000,
+    flip: 0x8080,
+};
+
+/// Endpoints as stored, `c0 | c1 << 16`, then 2-bit positions.
+const COLOUR: Half = Half {
+    endpoints: 0xffff_ffff,
+    tops: 0xaaaa_aaaa_8410_8410,
+    ones: 0x5555_5555_0000_0000,
+    mids: 0,
+    flip: 0,
+};
+
+impl Half {
+    #[inline]
+    fn add(self, a: u64, b: u64) -> u64 {
+        ((a & !self.tops) + (b & !self.tops)) ^ ((a ^ b) & self.tops)
+    }
+
+    /// The stored half-block: a position's code is the position plus one,
+    /// except that the two ends come out as 0 and 1 and swap.
+    #[inline]
+    fn block(self, s: u64) -> u64 {
+        let c = self.add(s & !self.endpoints, self.ones);
+        let ends = !(c | c >> 1 & self.mids) >> 1 & self.ones;
+        (s & self.endpoints ^ self.flip) | c ^ ends
+    }
+}
+
+fn pack_words(layout: &Layout, st: &State) -> [u64; 2] {
+    let alpha = |ep: &[u8], ix: &[u8]| {
+        ix[..16]
+            .iter()
+            .enumerate()
+            .fold(u64::from(ep[0]) | u64::from(ep[1]) << 8, |acc, (p, &x)| {
+                acc | u64::from(x) << (16 + 3 * p)
+            })
+    };
+    match layout.mode {
+        Mode::Bc4 => [alpha(&st.ep, &st.ix), 0],
+        Mode::Bc5 => [alpha(&st.ep, &st.ix), alpha(&st.ep[2..], &st.ix[16..])],
+        _ => {
+            let e = st.ep.map(u64::from);
+            let endpoints = e[2] << 11 | e[3] << 5 | e[4] | (e[5] << 11 | e[6] << 5 | e[7]) << 16;
+            let colour = st.ix[16..]
+                .iter()
+                .enumerate()
+                .fold(endpoints, |acc, (p, &x)| acc | u64::from(x) << (32 + 2 * p));
+            [alpha(&st.ep, &st.ix), colour]
+        }
+    }
+}
+
+fn rebuild<const H: usize>(
+    n: usize,
+    halves: [Half; H],
+    dictionary: &[[u64; 2]],
+    block: impl Fn(usize) -> ((usize, usize), [u64; H]),
+) -> Rebuilt {
+    let mut out = vec![0u8; n * 8 * H];
+    // As in BC7: slot s > 0 holds dictionary entry 255 - s, which stands for
+    // block s - 256, until block s takes the slot.
+    let mut ring: [[u64; H]; 256] = std::array::from_fn(|s| {
+        std::array::from_fn(|h| if s == 0 { 0 } else { dictionary[255 - s][h] })
+    });
+    let mut dict_refs = 0usize;
+    for (i, o) in out.chunks_exact_mut(8 * H).enumerate() {
+        let ((er, xr), res) = block(i);
+        dict_refs += usize::from(er > i) + usize::from(xr > i);
+        let e = if er == 0 {
+            [0; H]
+        } else {
+            ring[i.wrapping_sub(er) & 255]
+        };
+        let x = if xr == 0 {
+            [0; H]
+        } else {
+            ring[i.wrapping_sub(xr) & 255]
+        };
+        let st: [u64; H] = std::array::from_fn(|h| {
+            let half = halves[h];
+            half.add(e[h] & half.endpoints | x[h] & !half.endpoints, res[h])
+        });
+        for (h, half) in halves.iter().enumerate() {
+            o[8 * h..8 * h + 8].copy_from_slice(&half.block(st[h]).to_le_bytes());
+        }
+        ring[i & 255] = st;
+    }
+    Rebuilt {
+        blocks: out,
+        unfitted_blocks: 0,
         dictionary_refs: dict_refs,
     }
 }
