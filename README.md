@@ -13,6 +13,8 @@ Source is offered under `MIT OR Apache-2.0`. The repository contains no game dat
 fast-bcpack = "0.1"
 ```
 
+It builds with Rust 1.88 or newer.
+
 Ports that decode BCPack ship the format's constant tables as one file, `bcpack-tables.bin` (77,982 bytes). Pass it to `Tables::parse`, which checks it, then decode a stream into a buffer whose length gives the block count:
 
 ```rust

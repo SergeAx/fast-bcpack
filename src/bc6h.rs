@@ -144,7 +144,7 @@ fn rebuild(
     let mut ring = [Predictors::default(); 256];
     for (s, slot) in ring.iter_mut().enumerate().skip(1) {
         if let Some(e) = tables.endpoints[256 - s] {
-            slot.endpoints = *e.as_flattened().as_array().unwrap();
+            slot.endpoints = e.as_flattened().try_into().unwrap();
         }
         if let Some(x) = tables.indices[256 - s] {
             slot.indices = (0..16).fold(0, |acc, p| acc | (x[p] as u64 & 15) << (4 * p));
@@ -297,7 +297,7 @@ const NIBBLE_TOP: u64 = 0x8888_8888_8888_8888;
 
 /// Index predictors plus a block's residuals (lanes 11..15), a nibble each.
 fn add_indices(prior: u64, r: &[u8; 32], wide: bool) -> u64 {
-    let mut x = u64::from_le_bytes(*r[22..30].as_array().unwrap());
+    let mut x = u64::from_le_bytes(r[22..30].try_into().unwrap());
     // Each byte's even bits to its low nibble and its odd bits to the high one.
     let t = (x ^ x >> 1) & 0x2222_2222_2222_2222;
     x ^= t ^ t << 1;
@@ -373,7 +373,7 @@ mod tests {
                     let indices = rng.next_u64();
                     let (endpoints, word) = STEPS[usize::from(mode)](&prior, &[0; 32], part);
                     let state = State {
-                        endpoints: [0, 1, 2].map(|c| *endpoints[4 * c..][..4].as_array().unwrap()),
+                        endpoints: [0, 1, 2].map(|c| endpoints[4 * c..][..4].try_into().unwrap()),
                         indices: std::array::from_fn(|p| {
                             ((indices >> (4 * p) << 4) as i8 >> 4).into()
                         }),
