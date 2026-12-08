@@ -85,6 +85,20 @@ pub fn decode_chunk_with_bc6h_tables(
     quads: &bc1::QuadTable,
     bc6h_tables: Option<&bc6h::Tables>,
 ) -> Result<DecodedChunk, rans::DecodeError> {
+    match decode_chunk_records(mode, chunk, blocks, window, quads) {
+        Some(done) => Ok(done),
+        None => decode_chunk_lanes(mode, chunk, blocks, window, quads, bc6h_tables),
+    }
+}
+
+fn decode_chunk_lanes(
+    mode: format::Mode,
+    chunk: &[u8],
+    blocks: usize,
+    window: &bc1::Window,
+    quads: &bc1::QuadTable,
+    bc6h_tables: Option<&bc6h::Tables>,
+) -> Result<DecodedChunk, rans::DecodeError> {
     use format::Mode;
     let lanes = mode.decode_symbols(chunk, blocks)?;
     let (blocks, dictionary_refs, unfitted_blocks) = match mode {
@@ -125,4 +139,113 @@ pub fn decode_chunk_with_bc6h_tables(
         consumed: lanes.consumed,
         cycles: lanes.cycles,
     })
+}
+
+/// [`decode_chunk`] for BC1 and BC7 through one record per block, where the
+/// lane decoder can give them; `None` sends the chunk down the general path,
+/// which also reports every error.
+fn decode_chunk_records(
+    mode: format::Mode,
+    chunk: &[u8],
+    blocks: usize,
+    window: &bc1::Window,
+    quads: &bc1::QuadTable,
+) -> Option<DecodedChunk> {
+    use format::Mode;
+    if !matches!(mode, Mode::Bc1 | Mode::Bc7) {
+        return None;
+    }
+    let mut records = Vec::new();
+    let (consumed, cycles) = rans::decode_records(
+        chunk,
+        mode.alphabet_bits(),
+        blocks,
+        mode.symbols_per_block(),
+        &mut records,
+    )?;
+    let (blocks, dictionary_refs) = if mode == Mode::Bc1 {
+        let r = bc1::assemble_records(
+            &records,
+            blocks,
+            window,
+            quads,
+            bc1::IndexHistory::default_table(),
+        );
+        if r.unfitted_blocks != 0 {
+            return None;
+        }
+        (r.blocks, r.prestart_refs)
+    } else {
+        let r = bc7::assemble_records(&records, blocks, bc7::Tables::default_table())?;
+        (r.blocks, r.dictionary_refs)
+    };
+    Some(DecodedChunk {
+        blocks,
+        dictionary_refs,
+        unfitted_blocks: 0,
+        consumed,
+        cycles,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use format::Mode;
+
+    #[test]
+    fn record_path_matches_the_lane_path() {
+        let (window, quads) = (
+            bc1::Window::default_table(),
+            bc1::QuadTable::default_table(),
+        );
+        let mut rng = encode::Rng(0x2ec0);
+        let mut taken = 0;
+        for mode in [Mode::Bc1, Mode::Bc7] {
+            for (seed, blocks) in [(1, 1), (2, 17), (3, 256), (4, 1000), (5, 4096)] {
+                let (stream, _) = encode::synthetic(mode, seed, blocks, 300);
+                let mut inputs = vec![stream.clone(), stream[..stream.len() - 1].to_vec()];
+                for _ in 0..16 {
+                    let mut damaged = stream.clone();
+                    let at = rng.below(stream.len() as u64) as usize;
+                    damaged[at] ^= 1 << rng.below(8);
+                    inputs.push(damaged);
+                }
+                let mut padded = stream.clone();
+                padded.extend([0, 0, 0, 7]);
+                inputs.push(padded);
+                for input in &inputs {
+                    let lanes = decode_chunk_lanes(mode, input, blocks, &window, &quads, None);
+                    let Some(fast) = decode_chunk_records(mode, input, blocks, &window, &quads)
+                    else {
+                        continue;
+                    };
+                    taken += 1;
+                    let lanes = lanes.expect("the record path takes only chunks that decode");
+                    assert_eq!(
+                        (
+                            fast.blocks,
+                            fast.dictionary_refs,
+                            fast.unfitted_blocks,
+                            fast.consumed,
+                            fast.cycles
+                        ),
+                        (
+                            lanes.blocks,
+                            lanes.dictionary_refs,
+                            lanes.unfitted_blocks,
+                            lanes.consumed,
+                            lanes.cycles
+                        ),
+                        "{mode:?}, {blocks} blocks"
+                    );
+                }
+            }
+        }
+        if rans::decode_records(&[0], &[0], 1, 1, &mut Vec::new()).is_some()
+            || cfg!(target_arch = "x86_64")
+        {
+            assert!(taken >= 10, "the record path decoded only {taken} chunks");
+        }
+    }
 }

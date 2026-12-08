@@ -1151,6 +1151,31 @@ pub fn decode_lanes_simd(
     decode_lanes_fast(data, alphabet_bits, target)
 }
 
+/// The lanes of a chunk as one record per block (see `avx2::decode_records`),
+/// with [`decode_slice`]'s padding check: the bytes consumed and the clocks.
+/// `None` where the vector decoder is missing or the chunk needs the general
+/// path.
+pub(crate) fn decode_records(
+    data: &[u8],
+    alphabet_bits: &[u8],
+    blocks: usize,
+    per: usize,
+    records: &mut Vec<u8>,
+) -> Option<(usize, u64)> {
+    #[cfg(target_arch = "x86_64")]
+    if avx2::available() {
+        // SAFETY: the CPU has the features `avx2::decode_records` is built for.
+        let (consumed, cycles) =
+            unsafe { avx2::decode_records(data, alphabet_bits, blocks, per, records) }?;
+        return data[consumed..]
+            .iter()
+            .all(|&b| b == 0)
+            .then_some((consumed, cycles));
+    }
+    let _ = (data, alphabet_bits, blocks, per, records);
+    None
+}
+
 /// Decode lanes from a byte slice and check that everything after the last
 /// consumed byte is zero padding.
 pub fn decode_slice(

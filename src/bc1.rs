@@ -246,11 +246,7 @@ pub fn back_distance(v: u16) -> usize {
 #[inline]
 pub fn unzigzag(v: u16) -> i32 {
     let v = v as i32;
-    if v & 1 != 0 {
-        -((v + 1) >> 1)
-    } else {
-        v >> 1
-    }
+    v >> 1 ^ -(v & 1)
 }
 
 /// Endpoints and index words assembled from decoded lanes.
@@ -276,71 +272,99 @@ pub fn assemble_with_history(
     quads: &QuadTable,
     history: &IndexHistory,
 ) -> Bc1Output {
-    let n = lanes.target;
-    let l0 = lanes.lane(0);
-    let l1 = lanes.lane(1);
-    let res: [&[u16]; 6] = [
-        lanes.lane(2),
-        lanes.lane(3),
-        lanes.lane(4),
-        lanes.lane(5),
-        lanes.lane(6),
-        lanes.lane(7),
-    ];
-    let idx: [&[u16]; 4] = [lanes.lane(8), lanes.lane(9), lanes.lane(10), lanes.lane(11)];
-    // References reach back at most 255 blocks; keep a 256-slot history ring.
-    let mut fields = [[0u8; 6]; 256];
-    let mut endpoint_tainted = [false; 256];
-    let mut index_tainted = [false; 256];
+    let lane: [&[u16]; 12] = std::array::from_fn(|l| lanes.lane(l));
+    let record = |i: usize| std::array::from_fn(|l| lane[l][i] as u8);
+    if complete(window, quads, history) {
+        assemble_tracked::<false>(lanes.target, record, window, quads, history)
+    } else {
+        assemble_tracked::<true>(lanes.target, record, window, quads, history)
+    }
+}
+
+/// [`assemble_with_history`] from one 12-byte record per block, lane `l`'s
+/// symbol at `l`.
+pub(crate) fn assemble_records(
+    records: &[u8],
+    blocks: usize,
+    window: &Window,
+    quads: &QuadTable,
+    history: &IndexHistory,
+) -> Bc1Output {
+    let records = &records.as_chunks::<12>().0[..blocks];
+    if complete(window, quads, history) {
+        assemble_tracked::<false>(blocks, |i| records[i], window, quads, history)
+    } else {
+        assemble_tracked::<true>(blocks, |i| records[i], window, quads, history)
+    }
+}
+
+/// Whether every table entry is known, so that no block can be unfitted.
+/// Slot 0 is never read: block 0 overwrites it before any block can reach it.
+fn complete(window: &Window, quads: &QuadTable, history: &IndexHistory) -> bool {
+    window.fitted[1..].iter().all(|&f| f)
+        && history.known[1..].iter().all(|&k| k)
+        && quads.known.iter().all(|&k| k)
+}
+
+/// Bit offset of each endpoint field (R, G, B of c0, then of c1) in `c0 | c1 << 16`.
+const ENDPOINT_SHIFTS: [u32; 6] = [11, 5, 0, 27, 21, 16];
+/// The top bit of each endpoint field: a field-wise add keeps its carries below them.
+const ENDPOINT_TOPS: u32 = 0x8410_8410;
+const ODD: u32 = 0x5555_5555;
+
+/// Endpoint fields as `c0 | c1 << 16`.
+fn pack_endpoints(e: &[u8; 6]) -> u32 {
+    (0..6).fold(0, |acc, k| {
+        acc | (u32::from(e[k]) & ((1 << ENDPOINT_WIDTHS[k]) - 1)) << ENDPOINT_SHIFTS[k]
+    })
+}
+
+/// [`assemble_with_history`] for `n` blocks, block `i`'s symbols (the low
+/// byte is all that counts) from `record(i)`; counts blocks that depend on
+/// unknown table entries only if `TRACK`.
+fn assemble_tracked<const TRACK: bool>(
+    n: usize,
+    record: impl Fn(usize) -> [u8; 12],
+    window: &Window,
+    quads: &QuadTable,
+    history: &IndexHistory,
+) -> Bc1Output {
+    // References reach back at most 255 blocks: a 256-slot ring. While block
+    // i < 256 is decoded, the slots past it hold what stands for the blocks
+    // before the chunk: the window's endpoints and the history's index lines.
+    let mut endpoints: [u32; 256] = std::array::from_fn(|s| pack_endpoints(&window.slots[s]));
+    let mut lines = history.lines;
+    let mut endpoint_tainted: [bool; 256] = std::array::from_fn(|s| !window.fitted[s]);
+    let mut index_tainted: [bool; 256] = std::array::from_fn(|s| !history.known[s]);
     let mut out = vec![0u8; n * 8];
     let mut unfitted = 0usize;
     let mut prestart = 0usize;
-    let mut lines = [0u32; 256];
-    for i in 0..n {
-        let (d, x) = crate::format::references(l0[i] as u8, l1[i] as u8);
-        let (pred, t) = if d == 0 {
-            ([0u8; 6], false)
-        } else if d <= i {
-            (fields[(i - d) & 255], endpoint_tainted[(i - d) & 255])
-        } else {
-            prestart += 1;
-            let slot = (i as isize - d as isize).rem_euclid(256) as usize;
-            (window.slots[slot], !window.fitted[slot])
-        };
-        let mut e = [0u8; 6];
-        for k in 0..6 {
-            let m = (1i32 << ENDPOINT_WIDTHS[k]) - 1;
-            e[k] = ((pred[k] as i32 + unzigzag(res[k][i])) & m) as u8;
-        }
-        fields[i & 255] = e;
-        endpoint_tainted[i & 255] = t;
-        unfitted += t as usize;
-        let c0 = (e[0] as u16) << 11 | (e[1] as u16) << 5 | e[2] as u16;
-        let c1 = (e[3] as u16) << 11 | (e[4] as u16) << 5 | e[5] as u16;
-        let residual = quads.masks[0][idx[0][i] as usize & 0xFF]
-            | quads.masks[1][idx[1][i] as usize & 0xFF]
-            | quads.masks[2][idx[2][i] as usize & 0xFF]
-            | quads.masks[3][idx[3][i] as usize & 0xFF];
-        let (ref_line, ref_t) = if x == 0 {
-            (0, false)
-        } else if x <= i {
-            (lines[(i - x) & 255], index_tainted[(i - x) & 255])
-        } else {
-            let slot = (i as isize - x as isize).rem_euclid(256) as usize;
-            (history.lines[slot], !history.known[slot])
-        };
+    for (i, o) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let r = record(i);
+        let (d, x) = crate::format::references(r[0], r[1]);
+        let (ds, xs, s) = (i.wrapping_sub(d) & 255, i.wrapping_sub(x) & 255, i & 255);
+        prestart += usize::from(d > i);
+        let pred = if d == 0 { 0 } else { endpoints[ds] };
+        let delta = endpoint_delta(r);
+        let e =
+            ((pred & !ENDPOINT_TOPS) + (delta & !ENDPOINT_TOPS)) ^ ((pred ^ delta) & ENDPOINT_TOPS);
+        endpoints[s] = e;
+        let residual = quads.masks[0][usize::from(r[8])]
+            | quads.masks[1][usize::from(r[9])]
+            | quads.masks[2][usize::from(r[10])]
+            | quads.masks[3][usize::from(r[11])];
+        let ref_line = if x == 0 { 0 } else { lines[xs] };
         let line = add_lines(codes_to_lines(residual), ref_line);
-        lines[i & 255] = line;
-        let bad_rank = (0..4).any(|q| !quads.known[idx[q][i] as usize & 255]);
-        index_tainted[i & 255] = ref_t || bad_rank;
-        if (ref_t || bad_rank) && !t {
-            unfitted += 1;
+        lines[s] = line;
+        if TRACK {
+            let t = d != 0 && endpoint_tainted[ds];
+            let ref_t = x != 0 && index_tainted[xs];
+            let bad_rank = (0..4).any(|q| !quads.known[usize::from(r[8 + q])]);
+            endpoint_tainted[s] = t;
+            index_tainted[s] = ref_t || bad_rank;
+            unfitted += usize::from(t || ref_t || bad_rank);
         }
-        let w = lines_to_codes(line);
-        let o = &mut out[i * 8..i * 8 + 8];
-        o[0..2].copy_from_slice(&c0.to_le_bytes());
-        o[2..4].copy_from_slice(&c1.to_le_bytes());
-        o[4..8].copy_from_slice(&w.to_le_bytes());
+        *o = (u64::from(e) | u64::from(lines_to_codes(line)) << 32).to_le_bytes();
     }
     Bc1Output {
         blocks: out,
@@ -349,33 +373,36 @@ pub fn assemble_with_history(
     }
 }
 
-/// Position of each BC1 code along the endpoint line (c0, 1/3, 2/3, c1):
-/// codes 0, 2, 3, 1 are line positions 0, 1, 2, 3.
-const CODE_TO_LINE: [u32; 4] = [0, 3, 1, 2];
-const LINE_TO_CODE: [u32; 4] = [0, 2, 3, 1];
+/// The endpoint residuals of a record, lanes 2-7, as an endpoint word: all
+/// six unzigzagged a byte apiece in one word, then moved into place.
+#[inline]
+fn endpoint_delta(r: [u8; 12]) -> u32 {
+    let b = u64::from_le_bytes([r[2], r[3], r[4], r[5], r[6], r[7], 0, 0]);
+    let odd = b & 0x0101_0101_0101;
+    let v = (b >> 1 & 0x7f7f_7f7f_7f7f ^ (odd * 0xff)) & 0x1f3f_1f1f_3f1f;
+    (0..6).fold(0, |acc, k| {
+        acc | ((v >> (8 * k)) as u32 & ((1 << ENDPOINT_WIDTHS[k]) - 1)) << ENDPOINT_SHIFTS[k]
+    })
+}
 
-/// A BC1 index word (16 2-bit codes) -> the same pixels as line positions.
+/// A BC1 index word (16 2-bit codes) -> the same pixels as line positions
+/// along the endpoint line (c0, 1/3, 2/3, c1): codes 0, 2, 3, 1 are positions
+/// 0, 1, 2, 3.
 #[inline]
 fn codes_to_lines(w: u32) -> u32 {
-    (0..16).fold(0, |acc, p| {
-        acc | CODE_TO_LINE[(w >> (2 * p) & 3) as usize] << (2 * p)
-    })
+    (w & ODD) << 1 | (w >> 1 ^ w) & ODD
 }
 
 /// Line positions -> a BC1 index word.
 #[inline]
 fn lines_to_codes(l: u32) -> u32 {
-    (0..16).fold(0, |acc, p| {
-        acc | LINE_TO_CODE[(l >> (2 * p) & 3) as usize] << (2 * p)
-    })
+    ((l ^ l >> 1) & ODD) << 1 | l >> 1 & ODD
 }
 
 /// Per-pixel sum of two line-position words, modulo 4.
 #[inline]
 fn add_lines(a: u32, b: u32) -> u32 {
-    (0..16).fold(0, |acc, p| {
-        acc | ((a >> (2 * p)).wrapping_add(b >> (2 * p)) & 3) << (2 * p)
-    })
+    ((a & ODD) + (b & ODD)) ^ (a ^ b) & !ODD
 }
 
 /// Decode the 12 lane symbol streams of a BCPack BC1 chunk.
@@ -410,4 +437,28 @@ pub fn decode_with_history(
         )));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_delta_matches_the_field_at_a_time_form() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..100_000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let mut r = [0; 12];
+            r.copy_from_slice(
+                &[seed.to_le_bytes(), seed.rotate_left(17).to_le_bytes()].concat()[..12],
+            );
+            let expected = (0..6).fold(0, |acc, k| {
+                acc | (unzigzag(r[2 + k].into()) as u32 & ((1 << ENDPOINT_WIDTHS[k]) - 1))
+                    << ENDPOINT_SHIFTS[k]
+            });
+            assert_eq!(endpoint_delta(r), expected, "{r:?}");
+        }
+    }
 }

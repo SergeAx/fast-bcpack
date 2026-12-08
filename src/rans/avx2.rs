@@ -8,8 +8,8 @@
 //! touches its own lane, so the lanes that are mid-fragment step together in
 //! one vector step, a u16 a lane (the state as two halves), and a lane that
 //! reads a header byte or ends its fragment steps on its own. Symbols come
-//! out of the slots one row per lockstep release, and every 8 rows are
-//! transposed into the lanes.
+//! out of the slots one row per lockstep release: every 8 rows are transposed
+//! into the lanes, or each row goes into one record per block.
 //!
 //! The symbol search uses no table: a model's segment b > 0 holds the 2^(b-1)
 //! symbols of bit length b at equal frequency, so the segment of a slot is the
@@ -705,8 +705,48 @@ pub unsafe fn decode(data: &[u8], alphabet_bits: &[u8], target: usize) -> Option
 /// Room past the records for the whole-vector stores of the last one.
 pub const RECORD_SLACK: usize = 32;
 
+/// The lanes of a chunk of `blocks` blocks, `per` symbols a lane each, as one
+/// record per block: lane `l`'s symbols at `per * l` (and `per * l + 1`) of
+/// `records[k * per * lanes..]`. Returns the bytes consumed and the clocks, or
+/// `None` for anything [`decode`] would not return, a symbol that does not
+/// fit a byte, or one decoded from slot 0 (the alphabet check needs those).
+///
+/// # Safety
+///
+/// The CPU must have the features [`available`] checks.
+#[target_feature(enable = "avx2,bmi1,popcnt,lzcnt")]
+pub unsafe fn decode_records(
+    data: &[u8],
+    alphabet_bits: &[u8],
+    blocks: usize,
+    per: usize,
+    records: &mut Vec<u8>,
+) -> Option<(usize, u64)> {
+    let n = alphabet_bits.len();
+    let target = blocks.checked_mul(per)?;
+    if n == 0 || n > MAX_LANES || alphabet_bits.iter().any(|&ab| ab > 7) || !(1..=2).contains(&per)
+    {
+        return None;
+    }
+    if target == 0 || target > u32::MAX as usize / 2 {
+        return None;
+    }
+    let len = blocks.checked_mul(n * per)?.checked_add(RECORD_SLACK)?;
+    records.clear();
+    records.try_reserve_exact(len).ok()?;
+    records.resize(len, 0);
+    let mut s = Lanes::new(alphabet_bits, target as u32);
+    s.allow_slot0 = false;
+    if per == 1 {
+        run::<RECORDS1>(&mut s, data, &mut [], records)
+    } else {
+        run::<RECORDS2>(&mut s, data, &mut [], records)
+    }
+}
+
 const LANES: u8 = 0;
 const RECORDS1: u8 = 1;
+const RECORDS2: u8 = 2;
 
 /// Per 8-bit mask, its lowest `k` set bits, for each `k` up to 8.
 const KEEP: [[u8; 9]; 256] = {

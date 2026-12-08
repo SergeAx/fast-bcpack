@@ -384,6 +384,11 @@ struct Bits {
 impl Bits {
     #[inline]
     fn put(&mut self, value: u32, n: u32) {
+        self.put64(value.into(), n);
+    }
+
+    #[inline]
+    fn put64(&mut self, value: u64, n: u32) {
         if n > 0 && self.at < 128 {
             self.v |= ((value as u128) & ((1u128 << n) - 1)) << self.at;
         }
@@ -416,7 +421,7 @@ pub fn pack(c: Control, st: &State, out: &mut [u8]) {
     if mode == 4 {
         w.put(c.index_selection as u32, 1);
     }
-    let field = |row: usize, col: usize, p: u8| (st.ep[row][col] >> (8 - p)) as u32;
+    let field = |row: usize, col: usize, p: u8| (st.ep[row][col] >> (8 - p)) as u64;
     for ch in channel_order(c.rotation) {
         let p = prec[ch];
         if p == 0 {
@@ -424,28 +429,32 @@ pub fn pack(c: Control, st: &State, out: &mut [u8]) {
         }
         // red's lowest bit is the p-bit, written after the colours
         let drop = (ch == 0 && c.has_pbits()) as u32;
-        for e in 0..2 * subsets {
-            w.put(field(e / 2, 2 * ch + e % 2, p) >> drop, p as u32 - drop);
-        }
+        let n = p as u32 - drop;
+        let fields = (0..2 * subsets).rev().fold(0, |acc, e| {
+            acc << n | (field(e / 2, 2 * ch + e % 2, p) >> drop) & ((1 << n) - 1)
+        });
+        w.put64(fields, 2 * subsets as u32 * n);
     }
     if mode == 1 {
         // one shared p-bit per subset
-        for row in 0..subsets {
-            w.put(field(row, 0, prec[0]) & 1, 1);
-        }
+        let bits = (0..subsets)
+            .rev()
+            .fold(0, |acc, row| acc << 1 | field(row, 0, prec[0]) & 1);
+        w.put64(bits, subsets as u32);
     } else if c.has_pbits() {
-        for e in 0..2 * subsets {
-            w.put(field(e / 2, e % 2, prec[0]) & 1, 1);
-        }
+        let bits = (0..2 * subsets)
+            .rev()
+            .fold(0, |acc, e| acc << 1 | field(e / 2, e % 2, prec[0]) & 1);
+        w.put64(bits, 2 * subsets as u32);
     }
     let anchors = c.anchors();
     let bits = c.index_bits();
     let mut set = |s: usize| {
         let b = bits[s] as u32;
-        for (p, &ix) in st.ix[s].iter().enumerate() {
-            let n = b - (anchors >> p & 1) as u32;
-            w.put((ix >> (4 - b)) as u32, n);
-        }
+        w.put64(
+            index_fields(&st.ix[s], b, anchors),
+            16 * b - anchors.count_ones(),
+        );
     };
     match mode {
         4 => {
@@ -459,6 +468,32 @@ pub fn pack(c: Control, st: &State, out: &mut [u8]) {
         _ => set(0),
     }
     out[..16].copy_from_slice(&w.v.to_le_bytes());
+}
+
+/// The `b`-bit indices of a set (top-aligned in the low nibble of each byte)
+/// as consecutive fields, the anchors' top bits left out.
+#[inline]
+fn index_fields(ix: &[u8; 16], b: u32, anchors: u16) -> u64 {
+    let keep = ((1u64 << b) - 1) * (u64::MAX / 0xff);
+    let compact = |half: u64| {
+        let x = half >> (4 - b) & keep;
+        let x = (x | x >> (8 - b)) & (((1 << (2 * b)) - 1) * (u64::MAX / 0xffff));
+        let x = (x | x >> (16 - 2 * b)) & (((1 << (4 * b)) - 1) * (u64::MAX / 0xffff_ffff));
+        (x | x >> (32 - 4 * b)) & ((1 << (8 * b)) - 1)
+    };
+    let (lo, hi) = (
+        u64::from_le_bytes(ix[..8].try_into().unwrap()),
+        u64::from_le_bytes(ix[8..].try_into().unwrap()),
+    );
+    let mut v = compact(lo) | compact(hi) << (8 * b);
+    let mut left = anchors;
+    while left != 0 {
+        let p = 15 - left.leading_zeros();
+        left &= !(1 << p);
+        let top = p * b + b - 1;
+        v = v & ((1 << top) - 1) | (v >> (top + 1)) << top;
+    }
+    v
 }
 
 /// BC7 block bytes -> control and state (inverse of [`pack`]). `None` for the
@@ -631,6 +666,215 @@ pub fn apply(
 
 /// Turn the decoded lanes of a BC7 chunk into blocks.
 pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
+    if dictionary_complete(t) {
+        let lane: [&[u16]; 16] = std::array::from_fn(|l| lanes.lane(l));
+        let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2]);
+        if let Some(r) = assemble_complete(lanes.target / 2, record, t) {
+            return r;
+        }
+    }
+    assemble_tracked(lanes, t)
+}
+
+/// [`assemble`] from one 32-byte record per block, lane `l`'s two symbols at
+/// `2l` and `2l + 1`; `None` where [`assemble`] would count an unknown or
+/// unfitted block, or the control has its reserved bit set.
+pub(crate) fn assemble_records(records: &[u8], blocks: usize, t: &Tables) -> Option<Rebuilt> {
+    if !dictionary_complete(t) {
+        return None;
+    }
+    let records = &records.as_chunks::<32>().0[..blocks];
+    if records.iter().any(|r| r[31] & 16 != 0) {
+        return None;
+    }
+    assemble_complete(blocks, |i| records[i].map(u16::from), t)
+}
+
+/// Whether every value of every dictionary entry is known: then no block can
+/// depend on an unknown value unless its control is unknown.
+fn dictionary_complete(t: &Tables) -> bool {
+    let check = |t: &Tables| {
+        t.dictionary.iter().all(|(_, k)| {
+            k.subsets
+                && k.ep.iter().flatten().all(|&b| b >= 8)
+                && k.ix.iter().flatten().all(|&b| b >= 4)
+        })
+    };
+    static DEFAULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if std::ptr::eq(t, Tables::default_table()) {
+        *DEFAULT.get_or_init(|| check(t))
+    } else {
+        check(t)
+    }
+}
+
+/// What [`apply`] needs of a control besides its partition.
+struct Plan {
+    subsets: usize,
+    /// The top `precision` bits of each endpoint byte of a row.
+    ep_mask: u64,
+    /// Per row, the channels with a residual lane: (lane, channel, 8 - precision).
+    ep: [[(usize, usize, u32); 4]; 3],
+    ep_len: [usize; 3],
+    index_bits: [u8; 2],
+}
+
+fn plan(c: Control) -> &'static Plan {
+    static PLANS: std::sync::OnceLock<Vec<Plan>> = std::sync::OnceLock::new();
+    let all = PLANS.get_or_init(|| {
+        (0..64)
+            .map(|k| {
+                let c = Control {
+                    mode: k >> 3,
+                    partition: 0,
+                    rotation: k >> 1 & 3,
+                    index_selection: k & 1,
+                };
+                let (subsets, prec) = (c.subsets(), c.precision());
+                let mut p = Plan {
+                    subsets,
+                    ep_mask: 0,
+                    ep: [[(0, 0, 0); 4]; 3],
+                    ep_len: [0; 3],
+                    index_bits: c.index_bits(),
+                };
+                for (ch, &bits) in prec.iter().enumerate() {
+                    if bits == 0 {
+                        continue;
+                    }
+                    let top = u64::from(0xffu8 << (8 - bits));
+                    p.ep_mask |= (top | top << 8) << (16 * ch);
+                    for row in 0..subsets {
+                        if let Some(lane) = endpoint_lane(subsets, row, ch) {
+                            p.ep[row][p.ep_len[row]] = (lane, ch, 8 - u32::from(bits));
+                            p.ep_len[row] += 1;
+                        }
+                    }
+                }
+                p
+            })
+            .collect()
+    });
+    &all[usize::from(c.mode & 7) << 3
+        | usize::from(c.rotation & 3) << 1
+        | usize::from(c.index_selection & 1)]
+}
+
+/// Per index width 2-4, row kind (rows 0-2, row 3) and symbol: its two pixel
+/// residuals, each top-aligned in the low nibble of a byte, left pixel first.
+const PAIRS: [[[u16; 256]; 2]; 3] = {
+    let mut t = [[[0u16; 256]; 2]; 3];
+    let mut b = 2;
+    while b <= 4 {
+        let mut s = 0;
+        while s < 256 {
+            let (mut even, mut odd) = (0i32, 0i32);
+            let mut k = 0;
+            while k < 4 {
+                even |= (s >> (2 * k) & 1) << k;
+                odd |= (s >> (2 * k + 1) & 1) << k;
+                k += 1;
+            }
+            let (odd, even) = (index_residual(odd, b), index_residual(even, b));
+            t[b - 2][0][s as usize] = odd | even << 8;
+            t[b - 2][1][s as usize] = even | odd << 8;
+            s += 1;
+        }
+        b += 1;
+    }
+    t
+};
+
+const fn index_residual(code: i32, bits: usize) -> u16 {
+    ((code >> 1 ^ -(code & 1)) << (4 - bits) & 0xf) as u16
+}
+
+/// [`assemble_tracked`] for a complete dictionary, block `i`'s symbols from
+/// `record(i)` (lane `l`'s at `2l` and `2l + 1`); `None` at the first block
+/// whose control is unknown.
+fn assemble_complete(n: usize, record: impl Fn(usize) -> [u16; 32], t: &Tables) -> Option<Rebuilt> {
+    let mut out = vec![0u8; n * 16];
+    // References reach back at most 255 blocks: a 256-slot ring. While block
+    // i < 255 is rebuilt, its slots past i hold the dictionary entries that
+    // stand for the blocks before the chunk (entry k for block -1 - k).
+    let mut hist: Vec<State> = (0..256)
+        .map(|s| {
+            if s == 0 {
+                State::default()
+            } else {
+                t.dictionary[255 - s].0
+            }
+        })
+        .collect();
+    let zero = State::default();
+    let mut dict_refs = 0usize;
+    for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let r = record(i);
+        let (er, xr) = format::references(
+            format::interleave(r[0], r[1]),
+            format::interleave(r[2], r[3]),
+        );
+        let c = t.control[control_code(r[30], r[31])]?;
+        dict_refs += usize::from(er > i) + usize::from(xr > i);
+        let e = if er == 0 {
+            &zero
+        } else {
+            &hist[i.wrapping_sub(er) & 255]
+        };
+        let x = if xr == 0 {
+            &zero
+        } else {
+            &hist[i.wrapping_sub(xr) & 255]
+        };
+        let p = plan(c);
+        let mut st = State {
+            subsets: p.subsets as u8,
+            ..Default::default()
+        };
+        let common = p.subsets.min(e.subsets as usize);
+        for row in 0..p.subsets {
+            let from = if row < common { row } else { 0 };
+            let base = u64::from_le_bytes(e.ep[from]) & p.ep_mask;
+            let mut res = 0u64;
+            for &(l, ch, shift) in &p.ep[row][..p.ep_len[row]] {
+                let pair = |s: u16| u64::from((format::unzigzag(s) << shift) as u8);
+                res |= (pair(r[2 * l]) | pair(r[2 * l + 1]) << 8) << (16 * ch);
+            }
+            const TOPS: u64 = 0x8080_8080_8080_8080;
+            st.ep[row] = (((base & !TOPS) + (res & !TOPS)) ^ ((base ^ res) & TOPS)).to_le_bytes();
+        }
+        for set in 0..2 {
+            let b = usize::from(p.index_bits[set]);
+            if b == 0 {
+                continue;
+            }
+            let keep = (0xfu8 << (4 - b) & 0xf) as u128 * (u128::MAX / 0xff);
+            let base = u128::from_le_bytes(x.ix[set]) & keep;
+            let mut res = 0u128;
+            for (row, &l) in INDEX_LANES[set].iter().enumerate() {
+                for half in 0..2 {
+                    let pair =
+                        PAIRS[b - 2][usize::from(row == 3)][usize::from(r[2 * l + half] as u8)];
+                    res |= u128::from(pair) << (8 * (4 * row + 2 * half));
+                }
+            }
+            // Each byte holds a nibble, so the low three bits of two of them cannot carry out.
+            const TOPS: u128 = 0x0808_0808_0808_0808_0808_0808_0808_0808;
+            st.ix[set] = (((base & !TOPS) + (res & !TOPS)) ^ ((base ^ res) & TOPS)).to_le_bytes();
+        }
+        pack(c, &st, block);
+        hist[i & 255] = st;
+    }
+    Some(Rebuilt {
+        blocks: out,
+        unfitted_blocks: 0,
+        dictionary_refs: dict_refs,
+        unknown_controls: 0,
+    })
+}
+
+/// [`assemble`], tracking which blocks depend on unknown table values.
+fn assemble_tracked(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
     let n = lanes.target / 2;
     let mut out = vec![0u8; n * 16];
     let mut hist: Vec<(State, Unknown)> = vec![(State::default(), Unknown::default()); 256];
@@ -704,4 +948,144 @@ pub fn decode(chunk: &[u8], unpacked_len: usize, t: &Tables) -> Result<Rebuilt, 
         )));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encode::Rng;
+
+    #[test]
+    fn pack_matches_the_one_bit_field_at_a_time_writer() {
+        let mut rng = Rng(0x9ac4);
+        for c in Control::all() {
+            for _ in 0..64 {
+                let mut st = State {
+                    subsets: c.subsets() as u8,
+                    ..Default::default()
+                };
+                for b in st.ep.iter_mut().flatten().chain(st.ix.iter_mut().flatten()) {
+                    *b = rng.below(256) as u8;
+                }
+                let (mut fast, mut reference) = ([0u8; 16], [0u8; 16]);
+                pack(c, &st, &mut fast);
+                pack_reference(c, &st, &mut reference);
+                assert_eq!(fast, reference, "{c:?}");
+            }
+        }
+    }
+
+    fn pack_reference(c: Control, st: &State, out: &mut [u8]) {
+        let mode = c.mode as u32;
+        let subsets = c.subsets();
+        let prec = c.precision();
+        let mut w = Bits { v: 0, at: 0 };
+        w.put(1 << mode, mode + 1);
+        w.put(c.partition as u32, PARTITION_BITS[c.mode as usize] as u32);
+        if mode == 4 || mode == 5 {
+            w.put(c.rotation as u32, 2);
+        }
+        if mode == 4 {
+            w.put(c.index_selection as u32, 1);
+        }
+        let field = |row: usize, col: usize, p: u8| (st.ep[row][col] >> (8 - p)) as u32;
+        for ch in channel_order(c.rotation) {
+            let p = prec[ch];
+            if p == 0 {
+                continue;
+            }
+            // red's lowest bit is the p-bit, written after the colours
+            let drop = (ch == 0 && c.has_pbits()) as u32;
+            for e in 0..2 * subsets {
+                w.put(field(e / 2, 2 * ch + e % 2, p) >> drop, p as u32 - drop);
+            }
+        }
+        if mode == 1 {
+            // one shared p-bit per subset
+            for row in 0..subsets {
+                w.put(field(row, 0, prec[0]) & 1, 1);
+            }
+        } else if c.has_pbits() {
+            for e in 0..2 * subsets {
+                w.put(field(e / 2, e % 2, prec[0]) & 1, 1);
+            }
+        }
+        let anchors = c.anchors();
+        let bits = c.index_bits();
+        let mut set = |s: usize| {
+            let b = bits[s] as u32;
+            for (p, &ix) in st.ix[s].iter().enumerate() {
+                let n = b - (anchors >> p & 1) as u32;
+                w.put((ix >> (4 - b)) as u32, n);
+            }
+        };
+        match mode {
+            4 => {
+                set(1);
+                set(0);
+            }
+            5 => {
+                set(0);
+                set(1);
+            }
+            _ => set(0),
+        }
+        out[..16].copy_from_slice(&w.v.to_le_bytes());
+    }
+
+    #[test]
+    fn complete_dictionary_path_matches_the_tracked_one() {
+        let t = Tables::default_table();
+        assert!(dictionary_complete(t));
+        let codes: Vec<usize> = (0..512).filter(|&c| t.control[c].is_some()).collect();
+        let mut rng = Rng(0xbc7);
+        for blocks in [1, 2, 255, 256, 257, 3000] {
+            let target = 2 * blocks;
+            let mut symbols = vec![0u16; 16 * target];
+            for (l, &ab) in format::BC7_ALPHABET_BITS.iter().enumerate() {
+                for s in &mut symbols[l * target..(l + 1) * target] {
+                    *s = rng.below(1 << (ab + 1)) as u16;
+                }
+            }
+            for i in 0..blocks {
+                let code = codes[rng.below(codes.len() as u64) as usize];
+                symbols[15 * target + 2 * i] = (code & 31) as u16;
+                symbols[15 * target + 2 * i + 1] = (code >> 5) as u16;
+            }
+            let lanes = LaneOutput {
+                lanes: 16,
+                target,
+                symbols,
+                consumed: 0,
+                cycles: 0,
+                stats: Vec::new(),
+            };
+            let fast = assemble(&lanes, t);
+            let tracked = assemble_tracked(&lanes, t);
+            assert_eq!(fast.blocks, tracked.blocks, "{blocks} blocks");
+            assert_eq!(
+                (
+                    fast.unfitted_blocks,
+                    fast.dictionary_refs,
+                    fast.unknown_controls
+                ),
+                (
+                    tracked.unfitted_blocks,
+                    tracked.dictionary_refs,
+                    tracked.unknown_controls
+                )
+            );
+            let mut unknown = lanes.clone();
+            let free = (0..512).find(|&c| t.control[c].is_none()).unwrap();
+            unknown.symbols[15 * target + 2 * (blocks - 1)] = (free & 31) as u16;
+            unknown.symbols[15 * target + 2 * (blocks - 1) + 1] = (free >> 5) as u16;
+            let lane: [&[u16]; 16] = std::array::from_fn(|l| unknown.lane(l));
+            let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2]);
+            assert!(assemble_complete(blocks, record, t).is_none());
+            assert_eq!(
+                assemble(&unknown, t).blocks,
+                assemble_tracked(&unknown, t).blocks
+            );
+        }
+    }
 }
