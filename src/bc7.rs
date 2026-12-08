@@ -159,6 +159,30 @@ impl Control {
         }
         v
     }
+
+    /// The control as the table file stores it: mode in bits 0-2, rotation in
+    /// 3-4, index selection in 5, the subset count in 6-7, the partition above.
+    pub fn word(self) -> u16 {
+        u16::from(self.mode)
+            | u16::from(self.rotation) << 3
+            | u16::from(self.index_selection) << 5
+            | (self.subsets() as u16) << 6
+            | u16::from(self.partition) << 8
+    }
+
+    /// [`Control::word`] backwards; `None` for a word no BC7 header has.
+    pub fn from_word(w: u16) -> Option<Control> {
+        let c = Control {
+            mode: (w & 7) as u8,
+            partition: (w >> 8) as u8,
+            rotation: (w >> 3 & 3) as u8,
+            index_selection: (w >> 5 & 1) as u8,
+        };
+        let valid = c.partition >> PARTITION_BITS[c.mode as usize] == 0
+            && (c.rotation == 0 || matches!(c.mode, 4 | 5))
+            && (c.index_selection == 0 || c.mode == 4);
+        (valid && c.word() == w).then_some(c)
+    }
 }
 
 /// Lane-15 symbols (E, O) -> the 9-bit control code.

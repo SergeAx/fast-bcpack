@@ -28,8 +28,8 @@ pub struct State {
 
 #[derive(Clone, Debug)]
 pub struct Tables {
-    endpoints: Vec<Option<[[u16; 4]; 3]>>,
-    indices: Vec<Option<[i16; 16]>>,
+    pub(crate) endpoints: Vec<Option<[[u16; 4]; 3]>>,
+    pub(crate) indices: Vec<Option<[i16; 16]>>,
 }
 impl Default for Tables {
     fn default() -> Self {

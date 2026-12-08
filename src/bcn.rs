@@ -596,9 +596,15 @@ pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
 /// [`assemble`] from one record per block (see `rans::decode_records`), each
 /// half-block held as one word; `None` unless every table value is known, so
 /// that no block can be unfitted.
-pub(crate) fn assemble_records(records: &[u8], blocks: usize, t: &Tables) -> Option<Rebuilt> {
+pub(crate) fn assemble_records(
+    records: &[u8],
+    blocks: usize,
+    t: &Tables,
+    packed: Option<&Packed>,
+) -> Option<Rebuilt> {
     let built;
     let p = match Tables::default_for(t.layout.mode) {
+        _ if packed.is_some() => packed?,
         Some(d) if std::ptr::eq(t, d) => {
             static PACKED: [OnceLock<Option<Packed>>; 3] =
                 [OnceLock::new(), OnceLock::new(), OnceLock::new()];
@@ -660,7 +666,7 @@ pub(crate) fn assemble_records(records: &[u8], blocks: usize, t: &Tables) -> Opt
     })
 }
 
-struct Packed {
+pub(crate) struct Packed {
     /// A pair rank's two residuals as one 6-bit field.
     pairs: [u8; 64],
     /// A quadrant rank's residuals at the top-left quadrant of a colour index word.
@@ -669,7 +675,7 @@ struct Packed {
 }
 
 impl Packed {
-    fn build(t: &Tables) -> Option<Packed> {
+    pub(crate) fn build(t: &Tables) -> Option<Packed> {
         let complete = t.pairs.known.iter().all(|&k| k)
             && (t.layout.colour_ix == 0 || t.quads.known.iter().all(|&k| k))
             && t.dictionary.iter().all(|(_, u)| !u.any());

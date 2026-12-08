@@ -17,7 +17,7 @@
 //!    a decoder reading one shared stream will request.
 
 use crate::rans::{self, ByteSource, DecodeError, Model, L};
-use crate::{bc7, format::Mode};
+use crate::{bc1, bc7, format::Mode, tables::FREQ_TABLE};
 use std::collections::VecDeque;
 
 /// One fragment of a lane: symbols coded with model `q`, alphabet narrowed by `z`.
@@ -219,17 +219,19 @@ pub fn sample_symbol(rng: &mut Rng, eab: u8, q: u8) -> u16 {
 /// models), split into fragments of at most `max_frag` symbols. Returns the
 /// stream and the symbols per lane.
 pub fn synthetic_bc1(seed: u64, blocks: usize, max_frag: usize) -> (Vec<u8>, Vec<Vec<u16>>) {
-    synthetic(Mode::Bc1, seed, blocks, max_frag)
+    synthetic(Mode::Bc1, seed, blocks, max_frag, &bc7::Tables::empty())
 }
 
 /// Generate a deterministic stream and its lane symbols for the given mode.
-/// BC7 controls are sampled from the fitted table; BC6H controls use its public
-/// 14-mode/32-partition layout. Reconstruction still requires available predictors.
+/// BC7 controls are sampled from the codes `bc7` uses; BC6H controls use its
+/// public 14-mode/32-partition layout. Reconstruction still requires available
+/// predictors.
 pub fn synthetic(
     mode: Mode,
     seed: u64,
     blocks: usize,
     max_frag: usize,
+    bc7: &bc7::Tables,
 ) -> (Vec<u8>, Vec<Vec<u16>>) {
     assert!(max_frag > 0, "max_frag must be > 0");
     let mut rng = Rng(seed | 1);
@@ -248,8 +250,7 @@ pub fn synthetic(
                     })
                     .collect()
             } else {
-                bc7::Tables::default_table()
-                    .control
+                bc7.control
                     .iter()
                     .enumerate()
                     .filter_map(|(code, c)| c.map(|_| code))
@@ -296,4 +297,79 @@ pub fn synthetic(
     }
     let stream = encode_lanes(ab, &lanes).expect("synthetic encode");
     (stream, syms)
+}
+
+/// A table file (see [`crate::Tables::parse`]) with the MDU's models and
+/// random tables of the right shapes: every value the decoder reads, and none
+/// of the format's constants.
+pub fn synthetic_tables(seed: u64) -> Vec<u8> {
+    let mut rng = Rng(seed | 1);
+    let mut out = Vec::with_capacity(crate::TABLES_SIZE);
+    for m in 0..128 {
+        let (eab, q) = (m / 16, m % 16);
+        for (b, &f) in FREQ_TABLE[eab][q][..9].iter().enumerate() {
+            out.extend(if b < eab + 2 { f } else { 0 }.to_le_bytes());
+        }
+    }
+    let shuffled = |rng: &mut Rng, n: usize| {
+        let mut v: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            v.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        v
+    };
+    let pairs = |rng: &mut Rng| -> Vec<u8> {
+        shuffled(rng, 64)
+            .iter()
+            .map(|&v| (v & 7 | (v >> 3) << 4) as u8)
+            .collect()
+    };
+    out.extend(shuffled(&mut rng, 256).iter().map(|&v| v as u8));
+    out.extend(pairs(&mut rng));
+    out.extend(shuffled(&mut rng, 256).iter().map(|&v| v as u8));
+    out.extend(pairs(&mut rng));
+    out.extend(pairs(&mut rng));
+    let mut words = [0u16; 512];
+    for (c, code) in bc7::Control::all().into_iter().zip(shuffled(&mut rng, 512)) {
+        words[code] = c.word();
+    }
+    out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+
+    let field = |rng: &mut Rng, bits: u32| rng.below(1 << bits) as u8;
+    for (endpoints, indices) in [
+        (&bc1::ENDPOINT_WIDTHS[..], &[2; 16][..]),
+        (&[5, 6, 5, 5, 6, 5, 8, 8], &[[3; 16], [2; 16]].concat()[..]),
+        (&[8, 8], &[3; 16]),
+        (&[8, 8, 8, 8], &[3; 32]),
+    ] {
+        for _ in 0..255 {
+            for &bits in endpoints.iter().chain(indices) {
+                out.push(field(&mut rng, bits));
+            }
+        }
+    }
+    for _ in 0..255 {
+        out.push(field(&mut rng, 4));
+        for _ in 0..12 {
+            out.extend((rng.next_u64() as u16).to_le_bytes());
+        }
+        let mode = 1 + rng.below(14) as u8;
+        out.push(mode);
+        let half = if mode >= 11 { 8 } else { 4 };
+        for _ in 0..16 {
+            out.extend((rng.below(2 * half) as i16 - half as i16).to_le_bytes());
+        }
+    }
+    for _ in 0..255 {
+        out.extend((rng.below(8) as u16).to_le_bytes());
+        for _ in 0..24 {
+            out.extend((u16::from(field(&mut rng, 8)) << 8).to_le_bytes());
+        }
+        out.extend([2 + rng.below(3) as u8, rng.below(5) as u8]);
+        for _ in 0..32 {
+            out.extend((rng.below(16) as i16 - 8).to_le_bytes());
+        }
+    }
+    debug_assert_eq!(out.len(), crate::TABLES_SIZE);
+    out
 }

@@ -32,7 +32,8 @@ fn main() {
         Mode::Bc7,
     ] {
         for blocks in [4_096usize, 16_384, 65_536, 524_288] {
-            let stream = encode::synthetic(mode, 7, blocks, 4096).0;
+            let stream =
+                encode::synthetic(mode, 7, blocks, 4096, bcpack::bc7::Tables::default_table()).0;
             let out = (blocks * mode.block_bytes()) as f64 / 1e6;
             let lanes = best(
                 || {
@@ -80,7 +81,9 @@ mod tests {
             Mode::Bc7,
         ] {
             for blocks in [1, 512, 4096] {
-                let stream = encode::synthetic(mode, 7, blocks, 4096).0;
+                let stream =
+                    encode::synthetic(mode, 7, blocks, 4096, bcpack::bc7::Tables::default_table())
+                        .0;
                 let out = decode_chunk(mode, &stream, blocks, &window, &quads).unwrap();
                 assert_eq!(out.unfitted_blocks, 0);
                 assert_eq!(out.consumed, stream.len());

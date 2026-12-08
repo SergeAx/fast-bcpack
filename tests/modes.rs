@@ -262,7 +262,13 @@ fn synthetic_streams_round_trip() {
     let quads = bcpack::bc1::QuadTable::default_table();
     for mode in [Mode::Bc3, Mode::Bc4, Mode::Bc5, Mode::Bc7] {
         for (blocks, fragment) in [(1, 1), (67, 5), (517, 900)] {
-            let (mut stream, symbols) = bcpack::encode::synthetic(mode, 7, blocks, fragment);
+            let (mut stream, symbols) = bcpack::encode::synthetic(
+                mode,
+                7,
+                blocks,
+                fragment,
+                bcpack::bc7::Tables::default_table(),
+            );
             let consumed = stream.len();
             stream.extend_from_slice(&[0; 13]);
             let mut expected = lanes(

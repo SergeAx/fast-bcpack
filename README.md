@@ -26,7 +26,15 @@ High-level `decode` / `decode_chunk` refuse unknown dependencies. Low-level `ass
 
 ## Usage
 
-Library (all six BC formats):
+Ports that decode BCPack ship the format's constant tables as one file, `bcpack-tables.bin` (77,982 bytes). Pass it to `Tables::parse`, then decode a stream into a buffer whose length gives the block count:
+
+```rust
+let tables = bcpack::Tables::parse(&std::fs::read("bcpack-tables.bin")?)?;
+let mut blocks = vec![0u8; block_count * 16]; // 8 bytes a block for BC1 and BC4
+bcpack::decode(7, &chunk, &mut blocks, &tables)?; // BC number: 1, 3, 4, 5, 6 (BC6H) or 7
+```
+
+The format modules decode with the bundled tables:
 
 ```rust
 // BC1 (8 bytes per block)
