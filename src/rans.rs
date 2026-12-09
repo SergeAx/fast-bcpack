@@ -37,6 +37,12 @@ mod avx2;
 /// Room past the records for the whole-vector stores of the last one.
 pub(crate) const RECORD_SLACK: usize = 32;
 
+/// Where a decoder puts the symbols: lane by lane, or into one record per
+/// block, one or two symbols a lane (see [`decode_records`]).
+const LANES: u8 = 0;
+const RECORDS1: u8 = 1;
+const RECORDS2: u8 = 2;
+
 /// rANS lower bound (`MDU_RANS_LOWER_LIMIT`).
 pub const L: u32 = 1 << 24;
 /// Bytes the feeder hands to the lanes per clock (`MDU_RANS_FEED_WINDOW`).
@@ -780,12 +786,107 @@ pub fn decode_lanes_fast(
         .try_reserve_exact(total_cap)
         .map_err(|_| DecodeError::Invalid(format!("cannot allocate {total_cap} symbols")))?;
     symbols.resize(total_cap, 0u16);
+    let mut lanes = fast_lanes::<LANES>(alphabet_bits, target);
+    let lanes = &mut lanes[..n];
+    let out = &mut Out::<LANES> {
+        symbols: &mut symbols,
+        records: &mut [],
+        next_record: 0,
+    };
+    let (consumed, cycles) = run_fast(data, lanes, target, out)?;
+    let stats = lanes
+        .iter()
+        .map(|l| LaneStats {
+            bytes: l.nbytes,
+            fragments: l.nfrags,
+            final_state: l.final_state,
+        })
+        .collect();
+    Ok(LaneOutput {
+        lanes: n,
+        target,
+        symbols,
+        consumed,
+        cycles,
+        stats,
+    })
+}
+
+/// [`decode_records`] without the vector decoder, for the arguments it
+/// checked, into its buffer.
+fn decode_records_fast(
+    data: &[u8],
+    alphabet_bits: &[u8],
+    target: usize,
+    per: usize,
+    records: &mut [u8],
+) -> Option<(usize, u64)> {
+    if per == 1 {
+        records_fast::<RECORDS1>(data, alphabet_bits, target, records)
+    } else {
+        records_fast::<RECORDS2>(data, alphabet_bits, target, records)
+    }
+}
+
+fn records_fast<const OUT: u8>(
+    data: &[u8],
+    alphabet_bits: &[u8],
+    target: usize,
+    records: &mut [u8],
+) -> Option<(usize, u64)> {
+    let (n, per) = (alphabet_bits.len(), usize::from(OUT));
+    let mut lanes = fast_lanes::<OUT>(alphabet_bits, target);
+    let out = &mut Out::<OUT> {
+        symbols: &mut [],
+        records,
+        next_record: per * n - per + 1,
+    };
+    run_fast(data, &mut lanes[..n], target, out).ok()
+}
+
+/// Where [`run_fast`] puts each lane's symbols: `symbols[lane * target + i]`
+/// (`LANES`), or byte `i % OUT` of the lane's place in record `i / OUT`.
+struct Out<'a, const OUT: u8> {
+    symbols: &'a mut [u16],
+    records: &'a mut [u8],
+    /// From a lane's last byte in a record to its first in the next one.
+    next_record: usize,
+}
+
+impl<const OUT: u8> Out<'_, OUT> {
+    /// Stores the symbol that `ln` decoded from state `x`. Records take none
+    /// from slot 0: the alphabet check needs those.
+    #[inline(always)]
+    fn put(&mut self, ln: &mut FastLane, x: u32, sym: u16) -> Result<(), DecodeError> {
+        if OUT == LANES {
+            self.symbols[ln.out_idx] = sym;
+            ln.out_idx += 1;
+            return Ok(());
+        }
+        if x as u16 == 0 {
+            return Err(DecodeError::Invalid("a record symbol from slot 0".into()));
+        }
+        self.records[ln.out_idx] = sym as u8;
+        ln.out_idx += if OUT == RECORDS2 && ln.out_idx.is_multiple_of(2) {
+            1
+        } else {
+            self.next_record
+        };
+        Ok(())
+    }
+}
+
+fn fast_lanes<const OUT: u8>(alphabet_bits: &[u8], target: usize) -> [FastLane; MAX_LANES] {
     let t0 = model(0, 0).decode_table();
-    let mut lanes: [FastLane; MAX_LANES] = std::array::from_fn(|i| FastLane {
+    std::array::from_fn(|i| FastLane {
         p1: 0,
         in_rem: 0,
         out_rem: 0,
-        out_idx: if i < n { i * target } else { 0 },
+        out_idx: match OUT {
+            _ if i >= alphabet_bits.len() => 0,
+            LANES => i * target,
+            _ => i * usize::from(OUT),
+        },
         table: t0,
         nbytes: 0,
         nfrags: 0,
@@ -801,8 +902,18 @@ pub fn decode_lanes_fast(
         flush: false,
         done: false,
         go: true,
-    });
-    let lanes = &mut lanes[..n];
+    })
+}
+
+/// The clocks of [`decode_lanes_fast`] with the symbols going to `out`: the
+/// bytes consumed and the clocks.
+fn run_fast<const OUT: u8>(
+    data: &[u8],
+    lanes: &mut [FastLane],
+    target: usize,
+    out: &mut Out<'_, OUT>,
+) -> Result<(usize, u64), DecodeError> {
+    let n = lanes.len();
     let len = data.len();
     let mut slots: u32 = 0;
     let mut pos: usize = 0;
@@ -888,8 +999,7 @@ pub fn decode_lanes_fast(
                         };
                         if x > L {
                             let (sym, freq, cf) = ln.table.entry(x as u16);
-                            symbols[ln.out_idx] = sym;
-                            ln.out_idx += 1;
+                            out.put(ln, x, sym)?;
                             ln.out_rem -= 1;
                             ln.p1 = freq
                                 .wrapping_mul(x >> 16)
@@ -955,7 +1065,7 @@ pub fn decode_lanes_fast(
                 PROC => {
                     // An unstalled PROCESSING lane always has a buffered byte.
                     let take = ln.p1 < L;
-                    let x = decode_step(ln, take, &mut symbols);
+                    let x = decode_step(ln, take, out)?;
                     full |= (ln.sym_full as u32) << i;
                     if ln.in_rem != 0 {
                         needs |= (take as u32) << i;
@@ -968,7 +1078,7 @@ pub fn decode_lanes_fast(
                     }
                 }
                 DRAIN => {
-                    let x = decode_step(ln, false, &mut symbols);
+                    let x = decode_step(ln, false, out)?;
                     full |= (ln.sym_full as u32) << i;
                     if x > L {
                         continue;
@@ -1001,22 +1111,7 @@ pub fn decode_lanes_fast(
             if !bad.is_empty() {
                 return Err(DecodeError::IllegalEndState { lanes: bad });
             }
-            let stats = lanes
-                .iter()
-                .map(|l| LaneStats {
-                    bytes: l.nbytes,
-                    fragments: l.nfrags,
-                    final_state: l.final_state,
-                })
-                .collect();
-            return Ok(LaneOutput {
-                lanes: n,
-                target,
-                symbols,
-                consumed: pos,
-                cycles: cycle,
-                stats,
-            });
+            return Ok((pos, cycle));
         }
         if cycle == 1 || pos != pos_before || pushes != 0 || state_sum != prev_state_sum {
             last_change = cycle;
@@ -1085,7 +1180,11 @@ fn fast_phase1_hdr(i: usize, ln: &mut FastLane, target: u32) -> Result<(), Decod
 }
 
 #[inline(always)]
-fn decode_step(ln: &mut FastLane, take: bool, symbols: &mut [u16]) -> u32 {
+fn decode_step<const OUT: u8>(
+    ln: &mut FastLane,
+    take: bool,
+    out: &mut Out<'_, OUT>,
+) -> Result<u32, DecodeError> {
     let x = if take {
         (ln.p1 << 8) | ln.ib as u32
     } else {
@@ -1097,8 +1196,7 @@ fn decode_step(ln: &mut FastLane, take: bool, symbols: &mut [u16]) -> u32 {
     ln.p1 = x;
     if ln.sym_full {
         let (sym, freq, cf) = ln.table.entry(x as u16);
-        symbols[ln.out_idx] = sym;
-        ln.out_idx += 1;
+        out.put(ln, x, sym)?;
         ln.out_rem -= 1;
         // The next phase 0 would advance this state on hand-off. Stalls
         // freeze it, so we can use the same table entry to advance it here.
@@ -1107,7 +1205,7 @@ fn decode_step(ln: &mut FastLane, take: bool, symbols: &mut [u16]) -> u32 {
             .wrapping_add(x & 0xFFFF)
             .wrapping_sub(cf);
     }
-    x
+    Ok(x)
 }
 
 /// End of a fragment's input (PROCESSING) or of draining: same rules as [`phase1`].
@@ -1148,10 +1246,11 @@ pub fn decode_lanes_simd(
     decode_lanes_fast(data, alphabet_bits, target)
 }
 
-/// The lanes of a chunk as one record per block (see `avx2::decode_records`):
-/// the bytes consumed and the clocks.
-/// `None` where the vector decoder is missing or the chunk needs the general
-/// path.
+/// The lanes of a chunk of `blocks` blocks, `per` symbols a lane each, as one
+/// record per block: lane `l`'s symbols at `per * l` (and `per * l + 1`) of
+/// `records[k * per * lanes..]`. Returns the bytes consumed and the clocks, or
+/// `None` where the chunk needs the general path: an error, a symbol that does
+/// not fit a byte, or one decoded from slot 0.
 pub(crate) fn decode_records(
     data: &[u8],
     alphabet_bits: &[u8],
@@ -1159,13 +1258,32 @@ pub(crate) fn decode_records(
     per: usize,
     records: &mut Vec<u8>,
 ) -> Option<(usize, u64)> {
-    #[cfg(target_arch = "x86_64")]
-    if avx2::available() {
-        // SAFETY: the CPU has the features `avx2::decode_records` is built for.
-        return unsafe { avx2::decode_records(data, alphabet_bits, blocks, per, records) };
+    let n = alphabet_bits.len();
+    let target = blocks.checked_mul(per)?;
+    if n == 0
+        || n > MAX_LANES
+        || alphabet_bits.iter().any(|&ab| ab > 7)
+        || !(1..=2).contains(&per)
+        || target == 0
+        || target > u32::MAX as usize / 2
+        || data.is_empty()
+    {
+        return None;
     }
-    let _ = (data, alphabet_bits, blocks, per, records);
-    None
+    let len = blocks.checked_mul(n * per)?.checked_add(RECORD_SLACK)?;
+    records.clear();
+    records.try_reserve_exact(len).ok()?;
+    records.resize(len, 0);
+    #[cfg(target_arch = "x86_64")]
+    let decoded = if avx2::available() {
+        // SAFETY: the CPU has the features `avx2::decode_records` is built for.
+        unsafe { avx2::decode_records(data, alphabet_bits, target, per, records) }
+    } else {
+        decode_records_fast(data, alphabet_bits, target, per, records)
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let decoded = decode_records_fast(data, alphabet_bits, target, per, records);
+    decoded
 }
 
 /// Decode lanes from a byte slice. The stream carries no length, and the
@@ -1204,6 +1322,113 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn record_buffer(mode: crate::format::Mode, blocks: usize) -> Vec<u8> {
+        let lanes = mode.alphabet_bits().len();
+        vec![0; blocks * lanes * mode.symbols_per_block() + RECORD_SLACK]
+    }
+
+    #[test]
+    fn fast_records_match_the_lanes_and_the_vector_records() {
+        let tables = crate::encode::tables(1);
+        let mut rng = crate::encode::Rng(0x5ca1);
+        for mode in crate::format::Mode::ALL {
+            let (ab, per) = (mode.alphabet_bits(), mode.symbols_per_block());
+            for (seed, blocks) in [(1, 1), (2, 17), (3, 256), (4, 1000)] {
+                let (stream, _) = crate::encode::synthetic(mode, seed, blocks, 300, &tables);
+                let mut inputs = vec![stream.clone(), stream[..stream.len() - 1].to_vec()];
+                for _ in 0..16 {
+                    let mut damaged = stream.clone();
+                    let at = rng.below(stream.len() as u64) as usize;
+                    damaged[at] ^= 1 << rng.below(8);
+                    inputs.push(damaged);
+                }
+                for (k, input) in inputs.iter().enumerate() {
+                    let at = format!("{mode:?}, {blocks} blocks, input {k}");
+                    let mut records = record_buffer(mode, blocks);
+                    let got = decode_records_fast(input, ab, blocks * per, per, &mut records);
+                    #[cfg(target_arch = "x86_64")]
+                    if avx2::available() {
+                        let mut vector = record_buffer(mode, blocks);
+                        // SAFETY: the CPU has the features, checked just above.
+                        let want = unsafe {
+                            avx2::decode_records(input, ab, blocks * per, per, &mut vector)
+                        };
+                        assert_eq!(got, want, "{at}");
+                        assert!(got.is_none() || records == vector, "{at}");
+                    }
+                    let Some((consumed, cycles)) = got else {
+                        assert_ne!(k, 0, "{at}: an intact stream was refused");
+                        continue;
+                    };
+                    let lanes = decode_lanes_fast(input, ab, blocks * per).expect(&at);
+                    assert_eq!((consumed, cycles), (lanes.consumed, lanes.cycles), "{at}");
+                    for lane in 0..ab.len() {
+                        for (i, &sym) in lanes.lane(lane).iter().enumerate() {
+                            let record = i / per * per * ab.len();
+                            assert_eq!(
+                                u16::from(records[record + per * lane + i % per]),
+                                sym,
+                                "{at}, lane {lane}, symbol {i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn records_refuse_a_symbol_from_slot_0() {
+        let mut lanes = fast_lanes::<RECORDS1>(&[7], 2);
+        let out = &mut Out::<RECORDS1> {
+            symbols: &mut [],
+            records: &mut [0; 2],
+            next_record: 1,
+        };
+        assert!(out.put(&mut lanes[0], 0x0101_0001, 1).is_ok());
+        assert!(out.put(&mut lanes[0], 0x0101_0000, 1).is_err());
+    }
+
+    struct Counting;
+
+    thread_local! {
+        static ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    // SAFETY: every call goes to the system allocator unchanged.
+    unsafe impl std::alloc::GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            unsafe { std::alloc::System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    #[test]
+    fn fast_records_do_not_allocate() {
+        let tables = crate::encode::tables(1);
+        for mode in crate::format::Mode::ALL {
+            let (ab, per, blocks) = (mode.alphabet_bits(), mode.symbols_per_block(), 4096);
+            let (stream, _) = crate::encode::synthetic(mode, 9, blocks, 300, &tables);
+            let mut records = record_buffer(mode, blocks);
+            // The first call builds the decode tables of the models it meets.
+            decode_records_fast(&stream, ab, blocks * per, per, &mut records).unwrap();
+            let before = ALLOCATIONS.with(std::cell::Cell::get);
+            decode_records_fast(&stream, ab, blocks * per, per, &mut records).unwrap();
+            assert_eq!(
+                ALLOCATIONS.with(std::cell::Cell::get) - before,
+                0,
+                "{mode:?}"
+            );
         }
     }
 }

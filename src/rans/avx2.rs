@@ -21,7 +21,7 @@
 
 use super::{
     is_legal_end_state, model, LaneOutput, LaneStats, DRAIN, FEED_WINDOW, HDR0, HDR1, HDR2, IDLE,
-    L, MAX_LANES, PROC, RECORD_SLACK,
+    L, LANES, MAX_LANES, PROC, RECORDS1, RECORDS2, RECORD_SLACK,
 };
 use std::arch::x86_64::*;
 use std::sync::OnceLock;
@@ -701,11 +701,9 @@ pub unsafe fn decode(data: &[u8], alphabet_bits: &[u8], target: usize) -> Option
     })
 }
 
-/// The lanes of a chunk of `blocks` blocks, `per` symbols a lane each, as one
-/// record per block: lane `l`'s symbols at `per * l` (and `per * l + 1`) of
-/// `records[k * per * lanes..]`. Returns the bytes consumed and the clocks, or
-/// `None` for anything [`decode`] would not return, a symbol that does not
-/// fit a byte, or one decoded from slot 0 (the alphabet check needs those).
+/// [`super::decode_records`] for the arguments it checked, into its buffer:
+/// `None` for anything [`decode`] would not return, or a symbol decoded from
+/// slot 0 (the alphabet check needs those).
 ///
 /// # Safety
 ///
@@ -714,23 +712,10 @@ pub unsafe fn decode(data: &[u8], alphabet_bits: &[u8], target: usize) -> Option
 pub unsafe fn decode_records(
     data: &[u8],
     alphabet_bits: &[u8],
-    blocks: usize,
+    target: usize,
     per: usize,
-    records: &mut Vec<u8>,
+    records: &mut [u8],
 ) -> Option<(usize, u64)> {
-    let n = alphabet_bits.len();
-    let target = blocks.checked_mul(per)?;
-    if n == 0 || n > MAX_LANES || alphabet_bits.iter().any(|&ab| ab > 7) || !(1..=2).contains(&per)
-    {
-        return None;
-    }
-    if target == 0 || target > u32::MAX as usize / 2 {
-        return None;
-    }
-    let len = blocks.checked_mul(n * per)?.checked_add(RECORD_SLACK)?;
-    records.clear();
-    records.try_reserve_exact(len).ok()?;
-    records.resize(len, 0);
     let mut s = Lanes::new(alphabet_bits, target as u32);
     s.allow_slot0 = false;
     if per == 1 {
@@ -739,10 +724,6 @@ pub unsafe fn decode_records(
         run::<RECORDS2>(&mut s, data, &mut [], records)
     }
 }
-
-const LANES: u8 = 0;
-const RECORDS1: u8 = 1;
-const RECORDS2: u8 = 2;
 
 /// Per 8-bit mask, its lowest `k` set bits, for each `k` up to 8.
 const KEEP: [[u8; 9]; 256] = {
