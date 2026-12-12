@@ -86,9 +86,9 @@ impl From<rans::DecodeError> for Error {
 /// after the end of the stream are ignored; a stream that runs out is an
 /// error. `dst` is left untouched on an error.
 ///
-/// Each thread keeps its working buffer between calls (up to 8 MiB), so on
-/// a CPU with AVX2 a thread decodes a chunk no larger than one it decoded
-/// before without allocating.
+/// Each thread keeps its working buffer between calls (up to 8 MiB), so a
+/// thread decodes a chunk no larger than one it decoded before without
+/// allocating.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     use format::Mode;
     let mode = match bc {
@@ -319,14 +319,10 @@ mod tests {
                     );
                 }
             }
-            if rans::decode_records(&[0], &[0], 1, 1, &mut Vec::new()).is_some()
-                || cfg!(target_arch = "x86_64")
-            {
-                assert!(
-                    taken >= 5,
-                    "{mode:?}: the record path decoded only {taken} chunks"
-                );
-            }
+            assert!(
+                taken >= 5,
+                "{mode:?}: the record path decoded only {taken} chunks"
+            );
         }
     }
 }

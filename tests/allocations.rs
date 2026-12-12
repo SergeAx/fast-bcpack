@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // If you copy, vendor or port this file, keep this header and credit fast-bcpack in your README.
 //! Heap allocations of `decode`, counted per thread: synthetic streams only.
-#![cfg(target_arch = "x86_64")]
 
 use fast_bcpack::encode;
 use fast_bcpack::format::Mode;
@@ -32,14 +31,6 @@ static COUNTING: Counting = Counting;
 
 #[test]
 fn a_warm_thread_decodes_without_allocating() {
-    // Without these the general path decodes, and it allocates.
-    let record_path = std::arch::is_x86_feature_detected!("avx2")
-        && std::arch::is_x86_feature_detected!("bmi1")
-        && std::arch::is_x86_feature_detected!("popcnt")
-        && std::arch::is_x86_feature_detected!("lzcnt");
-    if !record_path {
-        return;
-    }
     let t = encode::tables(1);
     let largest_kept = (Mode::Bc7, 262_144);
     for (mode, blocks) in Mode::ALL
