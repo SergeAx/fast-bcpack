@@ -8,6 +8,7 @@
 
 use fast_bcpack::bc1::{self, QuadTable, Window, BC1_ALPHABET_BITS};
 use fast_bcpack::encode::{self, Fragment};
+use fast_bcpack::format::Mode;
 use fast_bcpack::rans::{self, DecodeError, SliceSource};
 use fast_bcpack::tables;
 use sha2::{Digest, Sha256};
@@ -213,15 +214,16 @@ fn clocked_decoders_agree_on_invalid_inputs() {
 fn padding_truncation_and_garbage() {
     let (mut stream, _) = encode::synthetic_bc1(99, 512, 100);
     let n = stream.len();
-    // zero padding after the stream is fine
+    // whatever follows the stream is not read
     stream.extend([0u8; 300]);
     assert_eq!(bc1::decode_symbols(&stream, 512).unwrap().consumed, n);
-    // non-zero bytes after it are not
-    stream[n + 10] = 1;
-    assert!(matches!(
-        bc1::decode_symbols(&stream, 512),
-        Err(DecodeError::TrailingData { .. })
-    ));
+    stream[n..].fill(0xa5);
+    assert_eq!(bc1::decode_symbols(&stream, 512).unwrap().consumed, n);
+    let bits = Mode::Bc1.alphabet_bits();
+    let target = 512 * Mode::Bc1.symbols_per_block();
+    for end in [n + 1, n + 31, n + 257] {
+        compare_decoders(&stream[..end], bits, target).unwrap();
+    }
     // truncation fails, the wrong block count fails
     assert!(bc1::decode_symbols(&stream[..n - 5], 512).is_err());
     assert!(bc1::decode_symbols(&stream[..n], 511).is_err());

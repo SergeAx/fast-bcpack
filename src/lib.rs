@@ -82,9 +82,9 @@ impl From<rans::DecodeError> for Error {
 }
 
 /// Unpacks `src`, a stream of BC format `bc` (1-7, 6 for BC6H), into `dst`,
-/// whose length gives the block count. BC2 needs [`Tables::with_bc2`]. Zero
-/// padding may follow the stream; a stream that runs out, or has anything
-/// else after its end, is an error. `dst` is left untouched on an error.
+/// whose length gives the block count. BC2 needs [`Tables::with_bc2`]. Bytes
+/// after the end of the stream are ignored; a stream that runs out is an
+/// error. `dst` is left untouched on an error.
 ///
 /// Each thread keeps its working buffer between calls (up to 8 MiB), so on
 /// a CPU with AVX2 a thread decodes a chunk no larger than one it decoded

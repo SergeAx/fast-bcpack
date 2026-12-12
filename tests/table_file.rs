@@ -60,24 +60,29 @@ fn decode_checks_its_arguments() {
 }
 
 #[test]
-fn decode_accepts_zero_padding_only() {
+fn decode_ignores_bytes_after_the_stream() {
     let tables = encode::tables(4);
+    let mut rng = encode::Rng(0x7a11);
     for mode in Mode::ALL {
         let bc = mode.name()[2..3].parse().unwrap();
-        let (stream, _) = encode::synthetic(mode, 4, 300, 64, &tables);
-        let mut out = vec![0; 300 * mode.block_bytes()];
-        decode(bc, &stream, &mut out, &tables).unwrap();
-        let mut again = vec![0; out.len()];
-        let mut padded = stream.clone();
-        padded.extend([0; 8]);
-        decode(bc, &padded, &mut again, &tables).unwrap();
-        assert_eq!(again, out, "{mode:?}");
-        padded.push(1);
-        assert!(
-            decode(bc, &padded, &mut again, &tables).is_err(),
-            "{mode:?}"
-        );
-        assert!(decode(bc, &stream[..stream.len() - 1], &mut again, &tables).is_err());
+        for blocks in [255, 256, 257] {
+            let (stream, _) = encode::synthetic(mode, blocks as u64, blocks, 64, &tables);
+            let mut out = vec![0; blocks * mode.block_bytes()];
+            decode(bc, &stream, &mut out, &tables).unwrap();
+            for len in [1, 31, 257] {
+                let random = (0..len).map(|_| rng.below(255) as u8 + 1).collect();
+                for tail in [vec![0; len], vec![0xff; len], random] {
+                    let mut padded = [&stream[..], &tail].concat();
+                    let mut again = vec![0x5a; out.len()];
+                    decode(bc, &padded, &mut again, &tables).unwrap();
+                    assert_eq!(again, out, "{mode:?}, {blocks} blocks, {len} bytes after");
+                    padded.truncate(stream.len() - 1);
+                    let mut kept = vec![0x5a; out.len()];
+                    assert!(decode(bc, &padded, &mut kept, &tables).is_err());
+                    assert!(kept.iter().all(|&b| b == 0x5a), "{mode:?}: a refusal wrote");
+                }
+            }
+        }
     }
 }
 

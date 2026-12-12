@@ -248,7 +248,7 @@ fn synthetic_streams_round_trip() {
             assert_eq!(rebuilt.blocks.len(), blocks * mode.block_bytes());
             assert_eq!(rebuilt.unfitted_blocks, 0);
             stream.push(1);
-            assert!(mode.decode_symbols(&stream, blocks).is_err());
+            assert_eq!(mode.decode_symbols(&stream, blocks).unwrap(), decoded);
         }
     }
 }

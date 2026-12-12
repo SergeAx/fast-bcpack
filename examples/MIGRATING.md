@@ -101,8 +101,6 @@ Without them, `decode(2, ...)` returns an error.
 - **Models.** `Tables::parse` refuses a table file whose rANS models are not the MDU's, since fast-bcpack
   decodes with the hardware's fixed models. A test that writes its own table file must keep them;
   `fast_bcpack::encode::synthetic_tables` writes such a file.
-- **Bytes after the stream.** Zero padding is accepted; anything else is an error, where some decoders ignore
-  it.
 - **`dst` on error.** It is left untouched; it never holds part of the output.
 - **Errors.** The text differs, still prefixed `BCPack: `, and `Error` is not `Copy`.
 - **CPU.** The AVX2 decoder runs when the CPU has AVX2, BMI1, POPCNT and LZCNT, detected at run time. Older

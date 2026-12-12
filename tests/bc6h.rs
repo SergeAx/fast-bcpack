@@ -122,7 +122,7 @@ fn one_region_modes_ignore_the_partition_field() {
     }
 }
 #[test]
-fn malformed_controls_lanes_sizes_and_padding_are_rejected() {
+fn malformed_controls_lanes_and_sizes_are_rejected() {
     for control in [(14, 0), (13, 32), (0, 32)] {
         let mut s = rows(1);
         s[15] = vec![control.0, control.1];
@@ -139,7 +139,10 @@ fn malformed_controls_lanes_sizes_and_padding_are_rejected() {
     padded.extend([0; 16]);
     assert!(bc6h::decode(&padded, 16, &Tables::empty()).is_ok());
     padded.push(1);
-    assert!(bc6h::decode(&padded, 16, &Tables::empty()).is_err());
+    assert_eq!(
+        bc6h::decode(&padded, 16, &Tables::empty()).unwrap().blocks,
+        bc6h::decode(&raw, 16, &Tables::empty()).unwrap().blocks
+    );
     assert!(bc6h::decode(&raw[..raw.len() - 1], 16, &Tables::empty()).is_err());
     let mut bad = lanes(rows(1));
     bad.symbols.pop();

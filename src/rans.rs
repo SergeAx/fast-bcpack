@@ -260,8 +260,6 @@ pub enum DecodeError {
     CycleLimit,
     /// Every lane finished but these lanes ended outside the legal end states.
     IllegalEndState { lanes: Vec<usize> },
-    /// Bytes after the last consumed byte are not all zero padding.
-    TrailingData { consumed: usize, len: usize },
     /// Invalid arguments (lane count, block count).
     Invalid(String),
 }
@@ -284,12 +282,6 @@ impl fmt::Display for DecodeError {
             DecodeError::CycleLimit => write!(f, "cycle limit reached"),
             DecodeError::IllegalEndState { lanes } => {
                 write!(f, "lanes {lanes:?} ended in an illegal rANS state")
-            }
-            DecodeError::TrailingData { consumed, len } => {
-                write!(
-                    f,
-                    "stream ended after {consumed} of {len} bytes but the rest is not zero padding"
-                )
             }
             DecodeError::Invalid(s) => write!(f, "{s}"),
         }
@@ -1156,8 +1148,8 @@ pub fn decode_lanes_simd(
     decode_lanes_fast(data, alphabet_bits, target)
 }
 
-/// The lanes of a chunk as one record per block (see `avx2::decode_records`),
-/// with [`decode_slice`]'s padding check: the bytes consumed and the clocks.
+/// The lanes of a chunk as one record per block (see `avx2::decode_records`):
+/// the bytes consumed and the clocks.
 /// `None` where the vector decoder is missing or the chunk needs the general
 /// path.
 pub(crate) fn decode_records(
@@ -1170,32 +1162,21 @@ pub(crate) fn decode_records(
     #[cfg(target_arch = "x86_64")]
     if avx2::available() {
         // SAFETY: the CPU has the features `avx2::decode_records` is built for.
-        let (consumed, cycles) =
-            unsafe { avx2::decode_records(data, alphabet_bits, blocks, per, records) }?;
-        return data[consumed..]
-            .iter()
-            .all(|&b| b == 0)
-            .then_some((consumed, cycles));
+        return unsafe { avx2::decode_records(data, alphabet_bits, blocks, per, records) };
     }
     let _ = (data, alphabet_bits, blocks, per, records);
     None
 }
 
-/// Decode lanes from a byte slice and check that everything after the last
-/// consumed byte is zero padding.
+/// Decode lanes from a byte slice. The stream carries no length, and the
+/// lanes never ask for a byte past their end, so whatever follows the last
+/// consumed byte is ignored, as in Microsoft's reference decoder.
 pub fn decode_slice(
     data: &[u8],
     alphabet_bits: &[u8],
     target: usize,
 ) -> Result<LaneOutput, DecodeError> {
-    let out = decode_lanes_simd(data, alphabet_bits, target)?;
-    if data[out.consumed..].iter().any(|&b| b != 0) {
-        return Err(DecodeError::TrailingData {
-            consumed: out.consumed,
-            len: data.len(),
-        });
-    }
-    Ok(out)
+    decode_lanes_simd(data, alphabet_bits, target)
 }
 
 #[cfg(test)]
