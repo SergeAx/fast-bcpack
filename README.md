@@ -10,7 +10,7 @@ Source is offered under `MIT OR Apache-2.0`. The repository contains no game dat
 
 ```toml
 [dependencies]
-fast-bcpack = "0.1"
+fast-bcpack = "0.2"
 ```
 
 It builds with Rust 1.88 or newer.

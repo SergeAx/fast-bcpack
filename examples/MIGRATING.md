@@ -19,7 +19,7 @@ In the crate that holds the module:
 
 ```toml
 [dependencies]
-fast-bcpack = "0.1"
+fast-bcpack = "0.2"
 ```
 
 ## 2. Replace the module
