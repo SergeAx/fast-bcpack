@@ -33,6 +33,8 @@ use std::sync::OnceLock;
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) use avx2::available as records_available;
 
 /// Room past the records for the whole-vector stores of the last one.
 pub(crate) const RECORD_SLACK: usize = 32;
