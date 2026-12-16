@@ -27,7 +27,8 @@ use std::arch::x86_64::*;
 use std::sync::OnceLock;
 
 pub fn available() -> bool {
-    is_x86_feature_detected!("avx2")
+    !cfg!(feature = "force-scalar")
+        && is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("bmi1")
         && is_x86_feature_detected!("popcnt")
         && is_x86_feature_detected!("lzcnt")
@@ -941,6 +942,15 @@ fn run<const OUT: u8>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_respects_the_scalar_override() {
+        let supported = is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("bmi1")
+            && is_x86_feature_detected!("popcnt")
+            && is_x86_feature_detected!("lzcnt");
+        assert_eq!(available(), supported && !cfg!(feature = "force-scalar"));
+    }
 
     #[test]
     fn segment_search_matches_the_decode_table_for_every_slot() {

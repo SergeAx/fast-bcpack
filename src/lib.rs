@@ -319,13 +319,17 @@ mod tests {
                     );
                 }
             }
-            if rans::decode_records(&[0], &[0], 1, 1, &mut Vec::new()).is_some()
-                || cfg!(target_arch = "x86_64")
-            {
+            #[cfg(target_arch = "x86_64")]
+            let available = rans::records_available();
+            #[cfg(not(target_arch = "x86_64"))]
+            let available = false;
+            if available {
                 assert!(
                     taken >= 5,
                     "{mode:?}: the record path decoded only {taken} chunks"
                 );
+            } else {
+                assert_eq!(taken, 0, "{mode:?}: unexpected record path");
             }
         }
     }

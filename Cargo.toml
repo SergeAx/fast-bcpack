@@ -12,6 +12,9 @@ keywords = ["bcpack", "xbox", "rans", "texture", "decompression"]
 categories = ["compression", "game-development", "multimedia::images"]
 include = ["src/**", "examples/**", "tests/**", "tools/gen_tables.py", "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE-*"]
 
+[features]
+force-scalar = []
+
 [dev-dependencies]
 sha2 = "0.10"
 

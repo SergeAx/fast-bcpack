@@ -25,6 +25,8 @@ fast_bcpack::decode(7, &chunk, &mut blocks, &tables)?; // BC number: 1-5, 6 (BC6
 
 `decode` writes the blocks straight into that buffer and leaves it untouched on an error. Each thread keeps its working buffer between calls, up to 8 MiB, so on a CPU with AVX2 a thread decodes a chunk no larger than one it decoded before without allocating.
 
+On x86-64 the decoder selects AVX2 at run time when supported. If you want to compare the scalar lane decoder on the same CPU, run your benchmark again with `--features fast-bcpack/force-scalar`. This opt-in Cargo feature affects BCPack dispatch only. It leaves the CPU features available to the rest of the process unchanged. Cargo unifies features, so all users of this version in the build share the selection.
+
 The file has no BC2 tables. Ports keep them apart, as a rank table and a dictionary, and `with_bc2` takes them in that shape:
 
 ```rust
