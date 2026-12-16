@@ -45,6 +45,9 @@
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};
 
+#[cfg(target_arch = "x86_64")]
+mod bmi2;
+
 /// Subsets per BC7 mode.
 pub const SUBSETS: [u8; 8] = [3, 2, 3, 2, 1, 1, 1, 2];
 /// Endpoint bits of R, G, B, A per mode, without p-bits.
@@ -709,11 +712,28 @@ const fn index_residual(code: i32, bits: usize) -> u16 {
 
 /// [`assemble_tracked`] for a complete dictionary into `out`, block `i`'s
 /// symbols from `record(i)` (lane `l`'s at `2l` and `2l + 1`): the dictionary
-/// references, or `None` at the first block whose control is unknown.
+/// references, or `None` at the first block whose control is unknown. Blocks
+/// are packed with BMI2 where the CPU runs it fast.
 fn assemble_complete(
     out: &mut [u8],
     record: impl Fn(usize) -> [u16; 32],
     t: &Tables,
+) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    if bmi2::fast() {
+        // SAFETY: the CPU has the features `bmi2::assemble_complete` is built for.
+        return unsafe { bmi2::assemble_complete(out, record, t) };
+    }
+    rebuild(out, record, t, |c, st, block| pack(c, st, block))
+}
+
+/// [`assemble_complete`] with blocks packed by `pack`.
+#[inline(always)]
+fn rebuild(
+    out: &mut [u8],
+    record: impl Fn(usize) -> [u16; 32],
+    t: &Tables,
+    pack: impl Fn(Control, &State, &mut [u8; 16]),
 ) -> Option<usize> {
     // References reach back at most 255 blocks: a 256-slot ring. While block
     // i < 255 is rebuilt, its slots past i hold the dictionary entries that
