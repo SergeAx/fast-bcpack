@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! Public BC6H field layouts, shared by reconstruction and HDR pixel decoding.
-//! Derived from gta6x's bcdec-based layout description (MIT / Unlicense).
+//! Derived from HolyRoses' bcdec-based layout description (MIT / Unlicense).
 //! Copyright (c) 2022 Sergii Kudlai; see LICENSE-bcdec.
 
 pub(crate) const BITS: [[u8; 14]; 4] = [

@@ -107,10 +107,10 @@ BCPACK_TABLES=path/to/bcpack-tables.bin cargo test --release --test holyroses --
 
 - [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler: the format work, the decoder and tests this crate is built on, and the audit against SDK output. Its [spec](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/BCPACK_SPEC.md) and [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md) document the format.
 - Microsoft [`silicon-rans`](https://github.com/microsoft/silicon-rans) (MIT): the reference MDU rANS decoder and its exact model tables. See `THIRD_PARTY_NOTICES.md`. The same design is described in patent US11234023B2.
-- [gta6x](https://github.com/HolyRoses/gta6-explorer) by HolyRoses and [bcdec](https://github.com/iOrange/bcdec) by Sergii "iOrange" Kudlai: the BC6H reconstruction and field layouts. See `THIRD_PARTY_NOTICES.md`.
+- HolyRoses (MIT) and [bcdec](https://github.com/iOrange/bcdec) by Sergii "iOrange" Kudlai: the BC6H reconstruction and field layouts. See `THIRD_PARTY_NOTICES.md`.
 - Xbox2Windows (R0Y00 and contributors, MIT): the BC2 reconstruction and its constants, as Darner adapted them. See `THIRD_PARTY_NOTICES.md`.
-- [larp](https://github.com/larpcity/larp) and [Darner](https://git.gtahub.st/TrustNo1/Darner): the `bcpack-tables.bin` layout this crate reads, and Darner's GDK cases it was checked against. The speed-ups here were first tried on a rewrite of larp's decoder, then written anew on bcpack-rs' code.
+- larp and Darner: the `bcpack-tables.bin` layout this crate reads, and Darner's GDK cases it was checked against. The speed-ups here were first tried on a rewrite of larp's decoder, then written anew on bcpack-rs' code.
 - Credited by bcpack-rs for the format research:
-  - SixNG format notes (holdmysocks, walkthestars, TrinitronClient and contributors): RDS5/ETPF container, chunk table, Gfx10 layouts, BCPack header observations.
+  - holdmysocks, walkthestars, TrinitronClient and contributors, format notes: RDS5/ETPF container, chunk table, Gfx10 layouts, BCPack header observations.
   - Xbox2Windows (R0Y00) and MarlomMedeiros' corpus-wide BCPack measurements (bcpack-rs issue #15): fixed 8-byte rounds, demand-driven refills, the 2/3-byte length flag, lane-dependent constant models.
-  - Leonida (Kam471): per-codec chunk counts and size statistics across all pools.
+  - Kam471: per-codec chunk counts and size statistics across all pools.

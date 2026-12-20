@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // If you copy, vendor or port this file, keep this header and credit fast-bcpack and bcpack-rs in your README.
 //! Native BCPack BC6H reconstruction with presets from the table file.
-//! Adapted from gta6x's independently validated reconstruction (MIT).
-//! Copyright (c) 2026 HolyRoses; see LICENSE-gta6x.
+//! Adapted from HolyRoses' independently validated reconstruction (MIT).
+//! Copyright (c) 2026 HolyRoses; see LICENSE-HolyRoses.
 
 use crate::{
     bc6h_layout::{BITS, OPS, PARTITIONS, PREFIX},

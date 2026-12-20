@@ -94,16 +94,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## gta6x BC6H reconstruction
+## HolyRoses' BC6H reconstruction
 
-The BC6H reconstruction is adapted from gta6x by HolyRoses
-(https://github.com/HolyRoses/gta6-explorer), under MIT.
-Copyright (c) 2026 HolyRoses. The complete notice is in `LICENSE-gta6x`.
+The BC6H reconstruction is adapted from HolyRoses' decoder, under MIT.
+Copyright (c) 2026 HolyRoses. The complete notice is in `LICENSE-HolyRoses`.
 
 ## bcdec BC6H layouts
 
 The public BC6H field layouts are adapted through
-gta6x from bcdec by Sergii "iOrange" Kudlai (https://github.com/iOrange/bcdec),
+HolyRoses' decoder from bcdec by Sergii "iOrange" Kudlai (https://github.com/iOrange/bcdec),
 Copyright (c) 2022 Sergii Kudlai, MIT or Unlicense. See `LICENSE-bcdec`.
 This attribution covers the public BC6H layouts, not BCPack predictor tables.
 
