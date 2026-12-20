@@ -100,6 +100,12 @@ The BC6H reconstruction is adapted from gta6x by HolyRoses
 (https://github.com/HolyRoses/gta6-explorer), under MIT.
 Copyright (c) 2026 HolyRoses. The complete notice is in `LICENSE-gta6x`.
 
+## gta6x synthetic streams
+
+The streams in `tests/gta6x/` and their hashes come from the same project
+(`tests/data/bcpack_synthetic_v1`, revision `bbe8d5b0e`), under MIT.
+Copyright (c) 2026 HolyRoses. The complete notice is in `tests/gta6x/LICENSE`.
+
 ## bcdec BC6H layouts
 
 The public BC6H field layouts are adapted through

@@ -95,13 +95,19 @@ High-level `decode` / `decode_chunk` refuse unknown dependencies. Low-level `ass
 cargo test --locked --release
 ```
 
-The tests check the Verilog table checksum, that the reciprocal inverse equals exact division for every model and cf, synthetic round trips through the encoder (random symbols, all 16 models, alphabet narrowing, 2- and 3-byte headers, multi-fragment lanes, padding, truncation), that the fast and reference decoders agree clock for clock, reading the table file and refusing malformed ones, the block assembly on hand-built cases, and golden SHA-256 hashes of decoded synthetic output. Synthetic tests show the decoder is self-consistent; independent SDK agreement is limited to the audit cases above.
+The tests check the Verilog table checksum, that the reciprocal inverse equals exact division for every model and cf, synthetic round trips through the encoder (random symbols, all 16 models, alphabet narrowing, 2- and 3-byte headers, multi-fragment lanes, padding, truncation), that the fast and reference decoders agree clock for clock, reading the table file and refusing malformed ones, the block assembly on hand-built cases, and golden SHA-256 hashes of decoded synthetic output. Tests on our own encoder's streams only show that the decoder is self-consistent.
+
+`tests/gta6x/` holds 48 synthetic streams by HolyRoses (BC1, BC3-BC5, BC6H and BC7) with hashes of their symbols and of the GDK decoder's output. The symbols are checked in every run; the blocks need the format's tables:
+
+```bash
+BCPACK_TABLES=path/to/bcpack-tables.bin cargo test --release --test gta6x -- --ignored
+```
 
 ## Credits
 
 - [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler: the format work, the decoder and tests this crate is built on, and the audit against SDK output. Its [spec](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/BCPACK_SPEC.md) and [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md) document the format.
 - Microsoft [`silicon-rans`](https://github.com/microsoft/silicon-rans) (MIT): the reference MDU rANS decoder and its exact model tables. See `THIRD_PARTY_NOTICES.md`. The same design is described in patent US11234023B2.
-- [gta6x](https://github.com/HolyRoses/gta6-explorer) by HolyRoses and [bcdec](https://github.com/iOrange/bcdec) by Sergii "iOrange" Kudlai: the BC6H reconstruction and field layouts. See `THIRD_PARTY_NOTICES.md`.
+- [gta6x](https://github.com/HolyRoses/gta6-explorer) by HolyRoses and [bcdec](https://github.com/iOrange/bcdec) by Sergii "iOrange" Kudlai: the BC6H reconstruction and field layouts; gta6x also the streams in `tests/gta6x/`. See `THIRD_PARTY_NOTICES.md`.
 - Xbox2Windows (R0Y00 and contributors, MIT): the BC2 reconstruction and its constants, as Darner adapted them. See `THIRD_PARTY_NOTICES.md`.
 - [larp](https://github.com/larpcity/larp) and [Darner](https://git.gtahub.st/TrustNo1/Darner): the `bcpack-tables.bin` layout this crate reads, and Darner's GDK cases it was checked against. The speed-ups here were first tried on a rewrite of larp's decoder, then written anew on bcpack-rs' code.
 - Credited by bcpack-rs for the format research:
