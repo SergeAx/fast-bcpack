@@ -95,7 +95,13 @@ High-level `decode` / `decode_chunk` refuse unknown dependencies. Low-level `ass
 cargo test --locked --release
 ```
 
-The tests check the Verilog table checksum, that the reciprocal inverse equals exact division for every model and cf, synthetic round trips through the encoder (random symbols, all 16 models, alphabet narrowing, 2- and 3-byte headers, multi-fragment lanes, padding, truncation), that the fast and reference decoders agree clock for clock, reading the table file and refusing malformed ones, the block assembly on hand-built cases, and golden SHA-256 hashes of decoded synthetic output. Synthetic tests show the decoder is self-consistent; independent SDK agreement is limited to the audit cases above.
+The tests check the Verilog table checksum, that the reciprocal inverse equals exact division for every model and cf, synthetic round trips through the encoder (random symbols, all 16 models, alphabet narrowing, 2- and 3-byte headers, multi-fragment lanes, padding, truncation), that the fast and reference decoders agree clock for clock, reading the table file and refusing malformed ones, the block assembly on hand-built cases, and golden SHA-256 hashes of decoded synthetic output. Tests on our own encoder's streams only show that the decoder is self-consistent.
+
+`tests/holyroses/` holds 48 synthetic streams by HolyRoses (BC1, BC3-BC5, BC6H and BC7; MIT, see `THIRD_PARTY_NOTICES.md`) with hashes of their symbols and of the GDK decoder's output. The symbols are checked in every run; the blocks need the format's tables:
+
+```bash
+BCPACK_TABLES=path/to/bcpack-tables.bin cargo test --release --test holyroses -- --ignored
+```
 
 ## Credits
 

@@ -107,3 +107,8 @@ gta6x from bcdec by Sergii "iOrange" Kudlai (https://github.com/iOrange/bcdec),
 Copyright (c) 2022 Sergii Kudlai, MIT or Unlicense. See `LICENSE-bcdec`.
 This attribution covers the public BC6H layouts, not BCPack predictor tables.
 
+## HolyRoses' synthetic streams
+
+The streams in `tests/holyroses/` and their hashes are used under MIT.
+Copyright (c) 2026 HolyRoses. The complete notice is in `tests/holyroses/LICENSE`.
+
