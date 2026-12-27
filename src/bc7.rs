@@ -44,6 +44,7 @@
 
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};
+use std::sync::LazyLock;
 
 #[cfg(target_arch = "x86_64")]
 mod bmi2;
@@ -293,27 +294,6 @@ pub fn index_symbol(left: u16, right: u16, row: usize) -> u16 {
     }
 }
 
-/// Little-endian bit writer for one 128-bit block.
-struct Bits {
-    v: u128,
-    at: u32,
-}
-
-impl Bits {
-    #[inline]
-    fn put(&mut self, value: u32, n: u32) {
-        self.put64(value.into(), n);
-    }
-
-    #[inline]
-    fn put64(&mut self, value: u64, n: u32) {
-        if n > 0 && self.at < 128 {
-            self.v |= ((value as u128) & ((1u128 << n) - 1)) << self.at;
-        }
-        self.at += n;
-    }
-}
-
 /// The order in which the state's channels appear in the block: a rotation
 /// swaps alpha with the rotated channel.
 #[inline]
@@ -325,93 +305,263 @@ fn channel_order(rotation: u8) -> [usize; 4] {
     o
 }
 
-/// A state as BC7 block bytes.
-pub fn pack(c: Control, st: &State, out: &mut [u8]) {
-    let mode = c.mode as u32;
-    let subsets = c.subsets();
-    let prec = c.precision();
-    let mut w = Bits { v: 0, at: 0 };
-    w.put(1 << mode, mode + 1);
-    w.put(c.partition as u32, PARTITION_BITS[c.mode as usize] as u32);
-    if mode == 4 || mode == 5 {
-        w.put(c.rotation as u32, 2);
+/// The lowest `bits` bits, at most 64.
+const fn low_bits(bits: u32) -> u64 {
+    if bits == 0 {
+        0
+    } else {
+        u64::MAX >> (64 - bits)
     }
-    if mode == 4 {
-        w.put(c.index_selection as u32, 1);
-    }
-    let field = |row: usize, col: usize, p: u8| (st.ep[row][col] >> (8 - p)) as u64;
-    for ch in channel_order(c.rotation) {
-        let p = prec[ch];
-        if p == 0 {
-            continue;
-        }
-        // red's lowest bit is the p-bit, written after the colours
-        let drop = (ch == 0 && c.has_pbits()) as u32;
-        let n = p as u32 - drop;
-        let fields = (0..2 * subsets).rev().fold(0, |acc, e| {
-            acc << n | (field(e / 2, 2 * ch + e % 2, p) >> drop) & ((1 << n) - 1)
-        });
-        w.put64(fields, 2 * subsets as u32 * n);
-    }
-    if mode == 1 {
-        // one shared p-bit per subset
-        let bits = (0..subsets)
-            .rev()
-            .fold(0, |acc, row| acc << 1 | field(row, 0, prec[0]) & 1);
-        w.put64(bits, subsets as u32);
-    } else if c.has_pbits() {
-        let bits = (0..2 * subsets)
-            .rev()
-            .fold(0, |acc, e| acc << 1 | field(e / 2, e % 2, prec[0]) & 1);
-        w.put64(bits, 2 * subsets as u32);
-    }
-    let anchors = c.anchors();
-    let bits = c.index_bits();
-    let mut set = |s: usize| {
-        let b = bits[s] as u32;
-        w.put64(
-            index_fields(&st.ix[s], b, anchors),
-            16 * b - anchors.count_ones(),
-        );
-    };
-    match mode {
-        4 => {
-            set(1);
-            set(0);
-        }
-        5 => {
-            set(0);
-            set(1);
-        }
-        _ => set(0),
-    }
-    out[..16].copy_from_slice(&w.v.to_le_bytes());
 }
 
-/// The `b`-bit indices of a set (top-aligned in the low nibble of each byte)
-/// as consecutive fields, the anchors' top bits left out.
-#[inline]
-fn index_fields(ix: &[u8; 16], b: u32, anchors: u16) -> u64 {
-    let keep = ((1u64 << b) - 1) * (u64::MAX / 0xff);
-    let compact = |half: u64| {
-        let x = half >> (4 - b) & keep;
-        let x = (x | x >> (8 - b)) & (((1 << (2 * b)) - 1) * (u64::MAX / 0xffff));
-        let x = (x | x >> (16 - 2 * b)) & (((1 << (4 * b)) - 1) * (u64::MAX / 0xffff_ffff));
-        (x | x >> (32 - 4 * b)) & ((1 << (8 * b)) - 1)
-    };
-    let (lo, hi) = (
-        u64::from_le_bytes(ix[..8].try_into().unwrap()),
-        u64::from_le_bytes(ix[8..].try_into().unwrap()),
-    );
-    let mut v = compact(lo) | compact(hi) << (8 * b);
-    let mut left = anchors;
-    while left != 0 {
-        let p = 15 - left.leading_zeros();
-        left &= !(1 << p);
-        let top = p * b + b - 1;
-        v = v & ((1 << top) - 1) | (v >> (top + 1)) << top;
+/// Moves a value of one width per byte of a word, the top `n` of the byte's
+/// low `top` bits, together at the word's low end.
+#[derive(Clone, Copy, Debug, Default)]
+struct Squeeze {
+    align: u32,
+    /// Three rounds, each halving the number of runs: how far the upper run of
+    /// a pair moves down, and the bits of the lower ones and the moved ones.
+    rounds: [(u32, u64, u64); 3],
+}
+
+impl Squeeze {
+    fn new(top: u32, n: u32) -> Squeeze {
+        Squeeze {
+            align: top - n,
+            rounds: std::array::from_fn(|k| {
+                let (run, apart) = (n << k, 8 << k);
+                let lower = (0..4 >> k).fold(0, |all, at| all | low_bits(run) << (2 * apart * at));
+                (apart - run, lower, lower << run)
+            }),
+        }
     }
-    v
+
+    #[inline(always)]
+    fn apply(&self, x: u64) -> u64 {
+        let [a, b, c] = self.rounds;
+        let round = |x: u64, (by, lower, moved): (u32, u64, u64)| x & lower | x >> by & moved;
+        round(round(round(x >> self.align, a), b), c)
+    }
+}
+
+/// A run of at most 64 bits of a block: where it starts, and the bits it has
+/// in the block's low and high word.
+#[derive(Clone, Copy, Debug, Default)]
+struct Run {
+    at: u32,
+    keep: [u64; 2],
+}
+
+impl Run {
+    fn new(at: u32, bits: u32) -> Run {
+        let keep = u128::from(low_bits(bits)) << at;
+        Run {
+            at,
+            keep: [keep as u64, (keep >> 64) as u64],
+        }
+    }
+
+    /// Writes the low bits of `x`, as many as the run has: rotated to the
+    /// start, those past the low word's end are at the high word's start.
+    #[inline(always)]
+    fn put(&self, x: u64, block: &mut [u64; 2]) {
+        let x = x.rotate_left(self.at);
+        block[0] |= x & self.keep[0];
+        block[1] |= x & self.keep[1];
+    }
+}
+
+/// An index set in a block.
+#[derive(Clone, Copy, Debug)]
+struct IndexRun {
+    set: usize,
+    bits: u32,
+    squeeze: Squeeze,
+    cuts: &'static [[u64; 2]; 64],
+    run: Run,
+}
+
+/// What [`pack`] needs of a control besides its partition.
+#[derive(Clone, Copy, Debug)]
+struct Packing {
+    /// The mode bit, rotation and index selection.
+    header: u64,
+    partition_at: u32,
+    /// The shift of the pair that alpha's swaps with in a row word (48: none).
+    swap: u32,
+    colour: Squeeze,
+    alpha: Squeeze,
+    /// The four channels in block order, each with all its endpoints.
+    channels: [Run; 4],
+    /// The p-bits among red's endpoint bytes: their shift and mask, and the
+    /// factor that brings them together in the product's top byte.
+    pbit: (u32, u64, u64),
+    pbits: Run,
+    /// The index sets in block order.
+    first: IndexRun,
+    second: Option<IndexRun>,
+}
+
+/// Per subset count and index width that go together and partition, the bits
+/// below the top one of each anchor index but pixel 0's, the higher first;
+/// all of them where a control has fewer anchors.
+const CUTS: [[[u64; 2]; 64]; 5] = {
+    let mut t = [[[u64::MAX; 2]; 64]; 5];
+    let mut part = 0;
+    while part < 64 {
+        let (a, b) = (ANCHOR_3A[part] as u32, ANCHOR_3B[part] as u32);
+        let (high, low) = if a > b { (a, b) } else { (b, a) };
+        let mut bits = 2;
+        while bits <= 3 {
+            let k = bits as usize;
+            t[k - 1][part][0] = low_bits(ANCHOR_2[part] as u32 * bits + bits - 1);
+            t[k + 1][part] = [
+                low_bits(high * bits + bits - 1),
+                low_bits(low * bits + bits - 1),
+            ];
+            bits += 1;
+        }
+        part += 1;
+    }
+    t
+};
+
+impl Packing {
+    fn of(c: Control) -> Packing {
+        let mode = u32::from(c.mode);
+        let subsets = c.subsets() as u32;
+        let mut header = 1 << mode;
+        let partition_at = mode + 1;
+        let mut at = partition_at + u32::from(PARTITION_BITS[c.mode as usize]);
+        if mode == 4 || mode == 5 {
+            header |= u64::from(c.rotation) << at;
+            at += 2;
+        }
+        if mode == 4 {
+            header |= u64::from(c.index_selection) << at;
+            at += 1;
+        }
+        let mut run = |bits: u32| {
+            at += bits;
+            Run::new(at - bits, bits)
+        };
+        // red's lowest bit is the p-bit, written after the colours
+        let mut widths = c.precision().map(u32::from);
+        widths[0] -= u32::from(c.has_pbits());
+        let widths = channel_order(c.rotation).map(|ch| widths[ch]);
+        let channels = widths.map(|n| run(2 * subsets * n));
+        let shift = 7 - widths[0];
+        let (pbit, count) = match c.mode {
+            // one shared p-bit per subset
+            1 => ((shift, 0x0001_0001, 1 << 56 | 1 << 41), subsets),
+            _ if c.has_pbits() => (
+                (shift, 0x0101_0101_0101, 0x0102_0408_1020_4080),
+                2 * subsets,
+            ),
+            _ => ((0, 0, 0), 0),
+        };
+        let pbits = run(count);
+        let mut indices = |set: usize| {
+            let bits = u32::from(c.index_bits()[set]);
+            IndexRun {
+                set,
+                bits,
+                squeeze: Squeeze::new(4, bits),
+                cuts: &CUTS[match subsets {
+                    1 => 0,
+                    n => (2 * n + bits - 5) as usize,
+                }],
+                // one anchor per subset
+                run: run(16 * bits - subsets),
+            }
+        };
+        let (first, second) = match c.mode {
+            4 => (indices(1), Some(indices(0))),
+            5 => (indices(0), Some(indices(1))),
+            _ => (indices(0), None),
+        };
+        debug_assert_eq!(at, 128, "{c:?}");
+        Packing {
+            header,
+            partition_at,
+            swap: 16 * ((u32::from(c.rotation) + 3) & 3),
+            colour: Squeeze::new(8, widths[0]),
+            alpha: Squeeze::new(8, widths[3]),
+            channels,
+            pbit,
+            pbits,
+            first,
+            second,
+        }
+    }
+
+    #[inline(always)]
+    fn pack(&self, partition: u8, st: &State) -> [u8; 16] {
+        let mut block = [self.header | u64::from(partition) << self.partition_at, 0];
+        let mut rows = st.ep.map(u64::from_le_bytes);
+        // Only modes of one subset have a rotation.
+        let swap = (rows[0] >> self.swap ^ rows[0] >> 48) & 0xffff;
+        rows[0] ^= swap << self.swap | swap << 48;
+        // A channel's endpoints from all three rows. Those of rows the mode
+        // does not have come last, past the end of the run.
+        let endpoints = |channel: u32| {
+            let pair = |row: u64| row >> (16 * channel) & 0xffff;
+            pair(rows[0]) | pair(rows[1]) << 16 | pair(rows[2]) << 32
+        };
+        let red = endpoints(0);
+        self.channels[0].put(self.colour.apply(red), &mut block);
+        self.channels[1].put(self.colour.apply(endpoints(1)), &mut block);
+        self.channels[2].put(self.colour.apply(endpoints(2)), &mut block);
+        self.channels[3].put(self.alpha.apply(endpoints(3)), &mut block);
+        let (shift, keep, gather) = self.pbit;
+        let pbits = (red >> shift & keep).wrapping_mul(gather) >> 56;
+        self.pbits.put(pbits, &mut block);
+        self.first.put(partition, st, &mut block);
+        if let Some(second) = &self.second {
+            second.put(partition, st, &mut block);
+        }
+        (u128::from(block[0]) | u128::from(block[1]) << 64).to_le_bytes()
+    }
+}
+
+impl IndexRun {
+    #[inline(always)]
+    fn put(&self, partition: u8, st: &State, block: &mut [u64; 2]) {
+        let ix = u128::from_le_bytes(st.ix[self.set]);
+        let v = self.squeeze.apply(ix as u64)
+            | self.squeeze.apply((ix >> 64) as u64) << (8 * self.bits);
+        // Leaves out the bit above `below`, an anchor's top one.
+        let cut = |v: u64, below: u64| v & below | v >> 1 & !below;
+        let [high, low] = self.cuts[usize::from(partition & 63)];
+        let v = cut(cut(v, high), low);
+        self.run.put(cut(v, low_bits(self.bits - 1)), block);
+    }
+}
+
+/// The packings by [`kind`]; mode 0's where no control has that kind.
+static PACKINGS: LazyLock<[Packing; 64]> = LazyLock::new(|| {
+    std::array::from_fn(|k| {
+        let c = Control {
+            mode: (k >> 3) as u8,
+            partition: 0,
+            rotation: (k >> 1 & 3) as u8,
+            index_selection: (k & 1) as u8,
+        };
+        Packing::of(Control::from_word(c.word()).unwrap_or_default())
+    })
+});
+
+/// A control's mode, rotation and index selection as an index below 64.
+#[inline]
+fn kind(c: Control) -> usize {
+    usize::from(c.mode & 7) << 3
+        | usize::from(c.rotation & 3) << 1
+        | usize::from(c.index_selection & 1)
+}
+
+/// A state as BC7 block bytes.
+pub fn pack(c: Control, st: &State, out: &mut [u8]) {
+    out[..16].copy_from_slice(&PACKINGS[kind(c)].pack(c.partition, st));
 }
 
 /// BC7 block bytes -> control and state (inverse of [`pack`]). `None` for the
@@ -676,9 +826,7 @@ fn plan(c: Control) -> &'static Plan {
             })
             .collect()
     });
-    &all[usize::from(c.mode & 7) << 3
-        | usize::from(c.rotation & 3) << 1
-        | usize::from(c.index_selection & 1)]
+    &all[kind(c)]
 }
 
 /// Per index width 2-4, row kind (rows 0-2, row 3) and symbol: its two pixel
@@ -724,7 +872,10 @@ fn assemble_complete(
         // SAFETY: the CPU has the features `bmi2::assemble_complete` is built for.
         return unsafe { bmi2::assemble_complete(out, record, t) };
     }
-    rebuild(out, record, t, |c, st, block| pack(c, st, block))
+    let all = &*PACKINGS;
+    rebuild(out, record, t, |c, st, block| {
+        *block = all[kind(c)].pack(c.partition, st);
+    })
 }
 
 /// [`assemble_complete`] with blocks packed by `pack`.
@@ -888,6 +1039,21 @@ pub fn decode(chunk: &[u8], unpacked_len: usize, t: &Tables) -> Result<Rebuilt, 
 mod tests {
     use super::*;
     use crate::encode::Rng;
+
+    /// Little-endian bit writer for one 128-bit block.
+    struct Bits {
+        v: u128,
+        at: u32,
+    }
+
+    impl Bits {
+        fn put(&mut self, value: u32, n: u32) {
+            if n > 0 {
+                self.v |= (u128::from(value) & ((1 << n) - 1)) << self.at;
+            }
+            self.at += n;
+        }
+    }
 
     #[test]
     fn pack_matches_the_one_bit_field_at_a_time_writer() {

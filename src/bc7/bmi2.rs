@@ -20,7 +20,7 @@
 #![warn(unsafe_op_in_unsafe_fn)]
 
 use super::{
-    channel_order, Control, State, Tables, ANCHOR_2, ANCHOR_3A, ANCHOR_3B, PARTITION_BITS,
+    channel_order, kind, Control, State, Tables, ANCHOR_2, ANCHOR_3A, ANCHOR_3B, PARTITION_BITS,
 };
 use std::arch::x86_64::{__cpuid, _pdep_u64, _pext_u64};
 use std::sync::OnceLock;
@@ -144,8 +144,8 @@ impl Layout {
     }
 }
 
-/// The layouts of the controls with partition 0, by mode, rotation and index
-/// selection (as [`super::plan`]); a default one where no control has them.
+/// The layouts of the controls with partition 0, by [`kind`]; a default one
+/// where no control has that kind.
 fn layouts() -> &'static [Layout; 64] {
     static ALL: OnceLock<[Layout; 64]> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -162,9 +162,7 @@ fn layouts() -> &'static [Layout; 64] {
 }
 
 fn layout(all: &[Layout; 64], c: Control) -> &Layout {
-    &all[usize::from(c.mode & 7) << 3
-        | usize::from(c.rotation & 3) << 1
-        | usize::from(c.index_selection & 1)]
+    &all[kind(c)]
 }
 
 /// Per subset count and partition, the top bit of each anchor's index byte,
