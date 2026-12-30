@@ -7,8 +7,8 @@ use fast_bcpack::{decode, encode, format::Mode};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-/// The scalar decoder's tables; the decoders' other fixed allocations are smaller.
-const LARGE: usize = 1 << 16;
+/// The histories, the lane statistics and the error texts are smaller.
+const LARGE: usize = 20_000;
 
 struct Failing;
 

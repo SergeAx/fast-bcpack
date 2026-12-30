@@ -129,10 +129,12 @@ impl DecodeTable {
 }
 
 impl Model {
-    fn build(eab: usize, q: usize) -> Model {
+    const fn build(eab: usize, q: usize) -> Model {
         let mut thr = [0x10000u32; 10];
-        for k in 1..eab + 2 {
+        let mut k = 1;
+        while k < eab + 2 {
             thr[k] = BASE_TABLE[eab][q][k] as u32;
+            k += 1;
         }
         Model {
             decode: OnceLock::new(),
@@ -256,24 +258,25 @@ impl Model {
     }
 }
 
-static MODELS: OnceLock<Vec<Model>> = OnceLock::new();
+static MODELS: [[Model; 16]; 9] = {
+    let mut all = [const { [const { Model::build(0, 0) }; 16] }; 9];
+    let mut i = 0;
+    while i < 9 * 16 {
+        let model = Model::build(i / 16, i % 16);
+        // A constant cannot drop the model it replaces.
+        std::mem::forget(std::mem::replace(&mut all[i / 16][i % 16], model));
+        i += 1;
+    }
+    all
+};
 
-/// The 9 x 16 models, built once.
+/// One of the 9 x 16 models.
 pub fn model(eab: u8, q: u8) -> &'static Model {
     assert!(
         eab < 9 && q < 16,
         "rANS model out of range: eab={eab}, q={q}"
     );
-    let all = MODELS.get_or_init(|| {
-        let mut v = Vec::with_capacity(144);
-        for e in 0..9 {
-            for q in 0..16 {
-                v.push(Model::build(e, q));
-            }
-        }
-        v
-    });
-    &all[eab as usize * 16 + q as usize]
+    &MODELS[eab as usize][q as usize]
 }
 
 /// Why a stream failed to decode.

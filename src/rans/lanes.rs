@@ -9,8 +9,9 @@
 //! count of segment starts at or below it, and the symbol inside it a division,
 //! done as a multiply by the reciprocal and one correction.
 
-use super::{is_legal_end_state, model, DRAIN, HDR0, HDR1, HDR2, IDLE, L, MAX_LANES, PROC};
-use std::sync::OnceLock;
+use super::{
+    is_legal_end_state, model, BASE_TABLE, DRAIN, HDR0, HDR1, HDR2, IDLE, L, MAX_LANES, PROC,
+};
 
 pub(super) const SEGMENTS: usize = 10;
 
@@ -33,21 +34,24 @@ pub(super) struct Segments {
 }
 
 impl Segments {
-    fn build(eab: u8, q: u8) -> Segments {
-        let m = model(eab, q);
-        let used = usize::from(eab) + 2;
+    const fn build(eab: usize, q: usize) -> Segments {
+        let used = eab + 2;
         let mut start = [0x10000; SEGMENTS + 1];
         start[0] = 1;
-        for b in 1..used {
-            start[b] = u32::from(m.base[b]);
+        let mut b = 1;
+        while b < used {
+            start[b] = BASE_TABLE[eab][q][b] as u32;
+            b += 1;
         }
         let mut freq = [0; SEGMENTS];
-        for b in 0..used {
+        b = 0;
+        while b < used {
             freq[b] = (start[b + 1] - start[b]) >> b.saturating_sub(1);
+            b += 1;
         }
         Segments {
-            eab,
-            q,
+            eab: eab as u8,
+            q: q as u8,
             start,
             freq,
         }
@@ -89,12 +93,16 @@ impl Segments {
 }
 
 pub(super) fn segments(eab: u8, q: u8) -> &'static Segments {
-    static ALL: OnceLock<Vec<Segments>> = OnceLock::new();
-    &ALL.get_or_init(|| {
-        (0..9u8)
-            .flat_map(|e| (0..16u8).map(move |q| Segments::build(e, q)))
-            .collect()
-    })[usize::from(eab) * 16 + usize::from(q)]
+    static ALL: [[Segments; 16]; 9] = {
+        let mut all = [const { [const { Segments::build(0, 0) }; 16] }; 9];
+        let mut i = 0;
+        while i < 9 * 16 {
+            all[i / 16][i % 16] = Segments::build(i / 16, i % 16);
+            i += 1;
+        }
+        all
+    };
+    &ALL[usize::from(eab)][usize::from(q)]
 }
 
 #[repr(C, align(32))]

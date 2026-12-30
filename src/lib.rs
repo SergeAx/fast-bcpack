@@ -264,6 +264,10 @@ fn decode_chunk_lanes(
 /// give them, into `out` (whole blocks): the dictionary references, the
 /// bytes consumed and the clocks. `None`, with `out` untouched, sends the
 /// chunk down the general path, which also reports every error.
+///
+/// Not inlined, so that the general path does not run on top of the stack
+/// that the rings of this one take.
+#[inline(never)]
 fn decode_records(
     mode: format::Mode,
     chunk: &[u8],

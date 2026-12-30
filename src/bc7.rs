@@ -796,40 +796,39 @@ struct Plan {
 }
 
 fn plan(c: Control) -> &'static Plan {
-    static PLANS: std::sync::OnceLock<Vec<Plan>> = std::sync::OnceLock::new();
+    static PLANS: std::sync::OnceLock<[Plan; 64]> = std::sync::OnceLock::new();
     let all = PLANS.get_or_init(|| {
-        (0..64)
-            .map(|k| {
-                let c = Control {
-                    mode: k >> 3,
-                    partition: 0,
-                    rotation: k >> 1 & 3,
-                    index_selection: k & 1,
-                };
-                let (subsets, prec) = (c.subsets(), c.precision());
-                let mut p = Plan {
-                    subsets,
-                    ep_mask: 0,
-                    ep: [[(0, 0, 0); 4]; 3],
-                    ep_len: [0; 3],
-                    index_bits: c.index_bits(),
-                };
-                for (ch, &bits) in prec.iter().enumerate() {
-                    if bits == 0 {
-                        continue;
-                    }
-                    let top = u64::from(0xffu8 << (8 - bits));
-                    p.ep_mask |= (top | top << 8) << (16 * ch);
-                    for row in 0..subsets {
-                        if let Some(lane) = endpoint_lane(subsets, row, ch) {
-                            p.ep[row][p.ep_len[row]] = (lane, ch, 8 - u32::from(bits));
-                            p.ep_len[row] += 1;
-                        }
+        std::array::from_fn(|k| {
+            let k = k as u8;
+            let c = Control {
+                mode: k >> 3,
+                partition: 0,
+                rotation: k >> 1 & 3,
+                index_selection: k & 1,
+            };
+            let (subsets, prec) = (c.subsets(), c.precision());
+            let mut p = Plan {
+                subsets,
+                ep_mask: 0,
+                ep: [[(0, 0, 0); 4]; 3],
+                ep_len: [0; 3],
+                index_bits: c.index_bits(),
+            };
+            for (ch, &bits) in prec.iter().enumerate() {
+                if bits == 0 {
+                    continue;
+                }
+                let top = u64::from(0xffu8 << (8 - bits));
+                p.ep_mask |= (top | top << 8) << (16 * ch);
+                for row in 0..subsets {
+                    if let Some(lane) = endpoint_lane(subsets, row, ch) {
+                        p.ep[row][p.ep_len[row]] = (lane, ch, 8 - u32::from(bits));
+                        p.ep_len[row] += 1;
                     }
                 }
-                p
-            })
-            .collect()
+            }
+            p
+        })
     });
     &all[kind(c)]
 }
