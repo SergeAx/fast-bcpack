@@ -410,11 +410,17 @@ impl History {
 
 /// Turn the decoded lanes of a BC3, BC4 or BC5 chunk into blocks.
 pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
+    let mode = t.layout.mode;
+    let len = lanes.target / mode.symbols_per_block() * mode.block_bytes();
+    assemble_into(vec![0; len], lanes, t)
+}
+
+/// [`assemble`] into zeroed `out`, whole blocks.
+pub(crate) fn assemble_into(mut out: Vec<u8>, lanes: &LaneOutput, t: &Tables) -> Rebuilt {
     let layout = t.layout;
     let per = layout.mode.symbols_per_block();
     let bb = layout.mode.block_bytes();
     let n = lanes.target / per;
-    let mut out = vec![0u8; n * bb];
     let mut hist = History::default();
     let zero = (State::default(), Unknown::default());
     let (mut unfitted, mut dict_refs) = (0usize, 0usize);
@@ -673,7 +679,7 @@ pub fn decode_symbols(
 /// BCPack BC3, BC4 or BC5 chunk bytes -> blocks in stream order.
 pub fn decode(chunk: &[u8], unpacked_len: usize, t: &Tables) -> Result<Rebuilt, DecodeError> {
     let lanes = decode_symbols(t.layout.mode, chunk, unpacked_len)?;
-    let out = assemble(&lanes, t);
+    let out = assemble_into(crate::zeroed(Some(unpacked_len))?, &lanes, t);
     if out.unfitted_blocks != 0 {
         return Err(DecodeError::Invalid(format!(
             "{} blocks depend on unknown table entries",

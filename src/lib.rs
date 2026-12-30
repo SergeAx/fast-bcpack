@@ -59,17 +59,29 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Why a stream or a table file was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(String);
+pub struct Error {
+    message: String,
+    out_of_memory: bool,
+}
 
 impl Error {
     pub(crate) fn new(message: impl Into<String>) -> Error {
-        Error(message.into())
+        Error {
+            message: message.into(),
+            out_of_memory: false,
+        }
+    }
+
+    /// Whether a working buffer could not be allocated: the stream may be
+    /// valid, and the same call may succeed later.
+    pub fn is_out_of_memory(&self) -> bool {
+        self.out_of_memory
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BCPack: {}", self.0)
+        write!(f, "BCPack: {}", self.message)
     }
 }
 
@@ -77,7 +89,10 @@ impl std::error::Error for Error {}
 
 impl From<rans::DecodeError> for Error {
     fn from(e: rans::DecodeError) -> Error {
-        Error(e.to_string())
+        Error {
+            message: e.to_string(),
+            out_of_memory: e == rans::DecodeError::OutOfMemory,
+        }
     }
 }
 
@@ -155,7 +170,7 @@ pub fn decode_chunk(
     tables: &Tables,
 ) -> Result<DecodedChunk, rans::DecodeError> {
     needs_bc2(mode, tables)?;
-    if let Some(mut out) = zeroed(blocks.checked_mul(mode.block_bytes())) {
+    if let Ok(mut out) = zeroed(blocks.checked_mul(mode.block_bytes())) {
         if let Some((dictionary_refs, consumed, cycles)) =
             decode_records(mode, chunk, &mut out, tables, &mut Vec::new())
         {
@@ -180,13 +195,14 @@ fn needs_bc2(mode: format::Mode, tables: &Tables) -> Result<(), rans::DecodeErro
     Ok(())
 }
 
-/// `len` zero bytes, if they can be had.
-fn zeroed(len: Option<usize>) -> Option<Vec<u8>> {
-    let len = len?;
+/// `len` zero bytes, if they can be had; `None` is a length past `usize`.
+fn zeroed(len: Option<usize>) -> Result<Vec<u8>, rans::DecodeError> {
+    let len = len.ok_or(rans::DecodeError::OutOfMemory)?;
     let mut v = Vec::new();
-    v.try_reserve_exact(len).ok()?;
+    v.try_reserve_exact(len)
+        .map_err(|_| rans::DecodeError::OutOfMemory)?;
     v.resize(len, 0);
-    Some(v)
+    Ok(v)
 }
 
 fn decode_chunk_lanes(
@@ -197,21 +213,26 @@ fn decode_chunk_lanes(
 ) -> Result<DecodedChunk, rans::DecodeError> {
     use format::Mode;
     let lanes = mode.decode_symbols(chunk, blocks)?;
+    let out = || zeroed(blocks.checked_mul(mode.block_bytes()));
     let (blocks, dictionary_refs, unfitted_blocks) = match mode {
         Mode::Bc6h => {
             let r = bc6h::assemble(&lanes, &t.bc6h)?;
             (r.blocks, r.dictionary_refs, 0)
         }
         Mode::Bc1 => {
-            let r = bc1::assemble(&lanes, &t.window, &t.quads, &t.history);
+            let r = bc1::assemble_into(out()?, &lanes, &t.window, &t.quads, &t.history);
             (r.blocks, r.prestart_refs, r.unfitted_blocks)
         }
         Mode::Bc2 => {
-            let r = bc2::assemble(&lanes, t.bc2.as_ref().expect("checked by decode_chunk"));
+            let r = bc2::assemble_into(
+                out()?,
+                &lanes,
+                t.bc2.as_ref().expect("checked by decode_chunk"),
+            );
             (r.blocks, r.dictionary_refs, r.unfitted_blocks)
         }
         Mode::Bc7 => {
-            let r = bc7::assemble(&lanes, &t.bc7);
+            let r = bc7::assemble_into(out()?, &lanes, &t.bc7);
             if r.unknown_controls != 0 {
                 return Err(rans::DecodeError::Invalid(format!(
                     "{} unknown BC7 controls",
@@ -221,7 +242,7 @@ fn decode_chunk_lanes(
             (r.blocks, r.dictionary_refs, r.unfitted_blocks)
         }
         mode => {
-            let r = bcn::assemble(&lanes, &t.bcn[bcn_slot(mode)]);
+            let r = bcn::assemble_into(out()?, &lanes, &t.bcn[bcn_slot(mode)]);
             (r.blocks, r.dictionary_refs, r.unfitted_blocks)
         }
     };

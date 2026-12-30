@@ -275,6 +275,8 @@ pub enum DecodeError {
     IllegalEndState { lanes: Vec<usize> },
     /// Invalid arguments (lane count, block count).
     Invalid(String),
+    /// A working buffer could not be allocated.
+    OutOfMemory,
 }
 
 impl fmt::Display for DecodeError {
@@ -297,6 +299,7 @@ impl fmt::Display for DecodeError {
                 write!(f, "lanes {lanes:?} ended in an illegal rANS state")
             }
             DecodeError::Invalid(s) => write!(f, "{s}"),
+            DecodeError::OutOfMemory => write!(f, "out of memory"),
         }
     }
 }
@@ -433,7 +436,7 @@ pub fn decode_lanes<S: ByteSource>(
     let mut symbols = Vec::new();
     symbols
         .try_reserve_exact(total_cap)
-        .map_err(|_| DecodeError::Invalid(format!("cannot allocate {total_cap} symbols")))?;
+        .map_err(|_| DecodeError::OutOfMemory)?;
     symbols.resize(total_cap, 0u16);
     let m0 = model(0, 0);
     let mut lanes: Vec<Lane> = alphabet_bits
@@ -791,7 +794,7 @@ pub fn decode_lanes_fast(
     let mut symbols = Vec::new();
     symbols
         .try_reserve_exact(total_cap)
-        .map_err(|_| DecodeError::Invalid(format!("cannot allocate {total_cap} symbols")))?;
+        .map_err(|_| DecodeError::OutOfMemory)?;
     symbols.resize(total_cap, 0u16);
     let mut lanes = fast_lanes::<LANES>(alphabet_bits, target);
     let lanes = &mut lanes[..n];

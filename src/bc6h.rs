@@ -118,7 +118,7 @@ pub fn assemble(lanes: &LaneOutput, tables: &Tables) -> Result<Rebuilt, DecodeEr
         .ok_or_else(|| invalid("BC6H output overflow"))?;
     let mut out = Vec::new();
     out.try_reserve_exact(len)
-        .map_err(|_| invalid("BC6H allocation failed"))?;
+        .map_err(|_| DecodeError::OutOfMemory)?;
     out.resize(len, 0);
     let dictionary_refs = rebuild(
         &mut out,

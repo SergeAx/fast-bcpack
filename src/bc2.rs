@@ -106,8 +106,11 @@ pub fn pack(st: &State, out: &mut [u8]) {
 
 /// Turn the decoded lanes of a BC2 chunk into blocks, a value at a time.
 pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
-    let n = lanes.target / 2;
-    let mut out = vec![0u8; n * 16];
+    assemble_into(vec![0; lanes.target / 2 * 16], lanes, t)
+}
+
+/// [`assemble`] into zeroed `out`, 16 bytes a block.
+pub(crate) fn assemble_into(mut out: Vec<u8>, lanes: &LaneOutput, t: &Tables) -> Rebuilt {
     let mut history = [State::default(); 256];
     let mut dictionary_refs = 0;
     for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {

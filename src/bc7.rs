@@ -734,10 +734,14 @@ pub fn apply(
 
 /// Turn the decoded lanes of a BC7 chunk into blocks.
 pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
+    assemble_into(vec![0; lanes.target / 2 * 16], lanes, t)
+}
+
+/// [`assemble`] into zeroed `out`, 16 bytes a block.
+pub(crate) fn assemble_into(mut out: Vec<u8>, lanes: &LaneOutput, t: &Tables) -> Rebuilt {
     if dictionary_complete(t) {
         let lane: [&[u16]; 16] = std::array::from_fn(|l| lanes.lane(l));
         let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2]);
-        let mut out = vec![0u8; lanes.target / 2 * 16];
         if let Some(dictionary_refs) = assemble_complete(&mut out, record, t) {
             return Rebuilt {
                 blocks: out,
@@ -746,8 +750,9 @@ pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
                 unknown_controls: 0,
             };
         }
+        out.fill(0);
     }
-    assemble_tracked(lanes, t)
+    assemble_tracked(out, lanes, t)
 }
 
 /// [`assemble`] from one 32-byte record per block, lane `l`'s two symbols at
@@ -958,10 +963,9 @@ fn rebuild(
     Some(dict_refs)
 }
 
-/// [`assemble`], tracking which blocks depend on unknown table values.
-fn assemble_tracked(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
+/// [`assemble_into`], tracking which blocks depend on unknown table values.
+fn assemble_tracked(mut out: Vec<u8>, lanes: &LaneOutput, t: &Tables) -> Rebuilt {
     let n = lanes.target / 2;
-    let mut out = vec![0u8; n * 16];
     let mut hist: Vec<(State, Unknown)> = vec![(State::default(), Unknown::default()); 256];
     let zero = (State::default(), Unknown::default());
     let (mut unfitted, mut dict_refs, mut bad_controls) = (0usize, 0usize, 0usize);
@@ -1025,7 +1029,7 @@ pub fn decode_symbols(chunk: &[u8], unpacked_len: usize) -> Result<LaneOutput, D
 /// BCPack BC7 chunk bytes -> BC7 blocks in stream order.
 pub fn decode(chunk: &[u8], unpacked_len: usize, t: &Tables) -> Result<Rebuilt, DecodeError> {
     let lanes = decode_symbols(chunk, unpacked_len)?;
-    let out = assemble(&lanes, t);
+    let out = assemble_into(crate::zeroed(Some(unpacked_len))?, &lanes, t);
     if out.unknown_controls != 0 || out.unfitted_blocks != 0 {
         return Err(DecodeError::Invalid(format!(
             "{} unknown BC7 controls; {} blocks depend on unknown table entries",
@@ -1162,7 +1166,7 @@ mod tests {
                 stats: Vec::new(),
             };
             let fast = assemble(&lanes, t);
-            let tracked = assemble_tracked(&lanes, t);
+            let tracked = assemble_tracked(vec![0; blocks * 16], &lanes, t);
             assert_eq!(fast.blocks, tracked.blocks, "{blocks} blocks");
             assert_eq!(
                 (
@@ -1185,7 +1189,7 @@ mod tests {
             assert!(assemble_complete(&mut vec![0; blocks * 16], record, t).is_none());
             assert_eq!(
                 assemble(&unknown, t).blocks,
-                assemble_tracked(&unknown, t).blocks
+                assemble_tracked(vec![0; blocks * 16], &unknown, t).blocks
             );
         }
     }

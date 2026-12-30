@@ -102,7 +102,8 @@ Without them, `decode(2, ...)` returns an error.
   decodes with the hardware's fixed models. A test that writes its own table file must keep them;
   `fast_bcpack::encode::synthetic_tables` writes such a file.
 - **`dst` on error.** It is left untouched; it never holds part of the output.
-- **Errors.** The text differs, still prefixed `BCPack: `, and `Error` is not `Copy`.
+- **Errors.** The text differs, still prefixed `BCPack: `, and `Error` is not `Copy`. `Error::is_out_of_memory()`
+  tells a failed allocation, after which the same call may succeed later, from a bad stream.
 - **CPU.** The AVX2 decoder runs when the CPU has AVX2, BMI1, POPCNT and LZCNT, detected at run time. Older
   CPUs get the same output from the scalar decoder. On aarch64 the NEON decoder always runs. BC7 blocks are
   packed with BMI2 `pext` and `pdep` where the CPU has BMI2 and runs them in hardware, which AMD and Hygon CPUs
