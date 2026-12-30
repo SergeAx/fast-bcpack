@@ -15,7 +15,7 @@
 //! caller then runs the scalar decoder, which reports the exact error.
 #![warn(unsafe_op_in_unsafe_fn)]
 
-use super::lanes::{Lanes, KEEP, SEGMENTS, V16, V32};
+use super::lanes::{Lanes, KEEP, SEGMENTS, V16};
 use super::{
     is_legal_end_state, LaneOutput, LaneStats, FEED_WINDOW, LANES, MAX_LANES, RECORDS1, RECORDS2,
     RECORD_SLACK,
@@ -79,18 +79,6 @@ fn movemask16(a: __m256i, b: __m256i) -> (u32, u32) {
     (m & 0xff | m >> 8 & 0xff00, m >> 8 & 0xff | m >> 16 & 0xff00)
 }
 
-/// Lanes `8h..8h + 8` of a 16-bit mask as all-ones or all-zero u32.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn expand(m: u32, h: usize) -> __m256i {
-    let bits = if h == 0 {
-        _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128)
-    } else {
-        _mm256_setr_epi32(256, 512, 1024, 2048, 4096, 8192, 16384, 32768)
-    };
-    _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(m as i32), bits), bits)
-}
-
 /// What the feed and the vector step change every clock, in registers, a u16
 /// a lane (the state as two halves); lanes in `wide` have more bytes left in
 /// the fragment than a u16 holds, and step one at a time.
@@ -100,7 +88,6 @@ struct Hot {
     ib: __m256i,
     in_rem: __m256i,
     out: __m256i,
-    nbytes: [__m256i; 2],
     wide: u32,
     ib_full: u32,
     needs: u32,
@@ -115,26 +102,6 @@ struct Hot {
 ///
 /// The CPU must have AVX2, as for the other functions below with no
 /// `target_feature`: they are inlined into one that has it.
-#[inline(always)]
-unsafe fn load2(v: &V32) -> [__m256i; 2] {
-    // SAFETY: V32 is 16 aligned u32, two vectors.
-    unsafe {
-        [
-            _mm256_load_si256(v.0.as_ptr().cast()),
-            _mm256_load_si256(v.0.as_ptr().add(8).cast()),
-        ]
-    }
-}
-
-#[inline(always)]
-unsafe fn store2(v: &mut V32, a: [__m256i; 2]) {
-    // SAFETY: as for `load2`.
-    unsafe {
-        _mm256_store_si256(v.0.as_mut_ptr().cast(), a[0]);
-        _mm256_store_si256(v.0.as_mut_ptr().add(8).cast(), a[1]);
-    }
-}
-
 #[inline(always)]
 unsafe fn load16(v: &V16) -> __m256i {
     // SAFETY: V16 is 16 aligned u16, one vector.
@@ -162,7 +129,6 @@ impl Hot {
                 ib: load16(&v[2]),
                 in_rem: load16(&v[3]),
                 out: load16(&v[4]),
-                nbytes: load2(&s.nbytes),
                 wide,
                 ib_full: s.ib_full,
                 needs: s.needs,
@@ -186,7 +152,6 @@ impl Hot {
             {
                 _mm256_store_si256(v.0.as_mut_ptr().cast(), a);
             }
-            store2(&mut s.nbytes, self.nbytes);
         }
         for j in 0..MAX_LANES {
             s.x.0[j] = u32::from(v[0].0[j]) << 16 | u32::from(v[1].0[j]);
@@ -373,7 +338,7 @@ pub unsafe fn decode(data: &[u8], alphabet_bits: &[u8], target: usize) -> Option
     let (consumed, cycles) = run::<LANES>(&mut s, data, &mut symbols, &mut [])?;
     let stats = (0..n)
         .map(|j| LaneStats {
-            bytes: s.nbytes.0[j],
+            bytes: s.nbytes[j],
             fragments: s.nfrags[j],
             final_state: s.final_state[j],
         })
@@ -484,11 +449,6 @@ fn run<const OUT: u8>(
             );
             let new = _mm256_shuffle_epi8(_mm256_set1_epi64x(bytes as i64), index);
             h.ib = _mm256_blendv_epi8(h.ib, new, expand16(fed));
-            if OUT == LANES {
-                for (k, nbytes) in h.nbytes.iter_mut().enumerate() {
-                    *nbytes = _mm256_sub_epi32(*nbytes, expand(fed, k));
-                }
-            }
             h.ib_full |= fed;
             pos += fed.count_ones() as usize;
         }

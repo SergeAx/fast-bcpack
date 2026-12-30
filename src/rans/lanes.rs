@@ -102,7 +102,8 @@ pub(super) struct Lanes {
     pub(super) out_rem: V32,
     /// The symbol a full lane holds for its slot.
     pub(super) out: V32,
-    pub(super) nbytes: V32,
+    /// The bytes of the fragments a lane has started: what it was fed, once done.
+    pub(super) nbytes: [u32; MAX_LANES],
     /// Per segment 1-9, [`Segments::starts`] of each lane's model.
     pub(super) starts: [V16; SEGMENTS - 1],
     /// Per segment, each lane's symbol frequency and [`Segments::magic`].
@@ -140,7 +141,7 @@ impl Lanes {
             in_rem: V32::default(),
             out_rem: V32::default(),
             out: V32::default(),
-            nbytes: V32::default(),
+            nbytes: [0; MAX_LANES],
             starts: [V16([0x7fff; 16]); SEGMENTS - 1],
             freqs: [V16([0; 16]); SEGMENTS],
             magic: [V16([0; 16]); SEGMENTS],
@@ -280,6 +281,7 @@ impl Lanes {
                         self.state[j] = HDR2;
                     } else {
                         self.in_rem.0[j] = b + 1;
+                        self.nbytes[j] += 2 + self.in_rem.0[j];
                         self.state[j] = PROC;
                         self.in_proc |= bit;
                     }
@@ -289,6 +291,7 @@ impl Lanes {
                 if self.ib_full & bit != 0 {
                     self.ib_full &= !bit;
                     self.in_rem.0[j] = (self.ib.0[j] << 8 | self.in_rem.0[j] & 0xff) + 257;
+                    self.nbytes[j] += 3 + self.in_rem.0[j];
                     self.state[j] = PROC;
                     self.in_proc |= bit;
                 }
