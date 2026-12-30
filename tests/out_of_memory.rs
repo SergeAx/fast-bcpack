@@ -7,8 +7,8 @@ use fast_bcpack::{decode, encode, format::Mode};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-/// An allocation that grows with the chunk; the decoders' fixed ones are smaller.
-const LARGE: usize = 100_000;
+/// The scalar decoder's tables; the decoders' other fixed allocations are smaller.
+const LARGE: usize = 1 << 16;
 
 struct Failing;
 
@@ -48,7 +48,8 @@ fn a_failed_allocation_is_a_typed_error() {
         let blocks = LARGE / mode.block_bytes();
         let (stream, _) = encode::synthetic(mode, 9, blocks, 300, &t);
         let bc = mode.codec() / 4;
-        // The cut stream goes through every decoder, the scalar one last.
+        // The cut stream goes through every decoder, the scalar one last. That
+        // one keeps its tables once they are built, so the cut stream is first.
         for cut in [true, false] {
             let src = &stream[..stream.len() >> u32::from(cut)];
             // A thread of its own: `decode` keeps its records between calls.

@@ -57,7 +57,9 @@ impl Segments {
     /// [`super::DecodeTable::entry`] gives it.
     fn entry(&self, slot: u16) -> (u32, u32, u32) {
         if slot == 0 {
-            let (sym, f, cf) = model(self.eab, self.q).decode_table().entry(0);
+            let m = model(self.eab, self.q);
+            let sym = m.inverse_exact(0);
+            let (f, cf) = m.forward(sym);
             return (sym.into(), f, cf);
         }
         let slot = u32::from(slot);
@@ -364,7 +366,7 @@ mod tests {
     fn segments_match_the_decode_table_for_every_slot() {
         for eab in 0..9u8 {
             for q in 0..16u8 {
-                let table = model(eab, q).decode_table();
+                let table = model(eab, q).decode_table().unwrap();
                 let seg = segments(eab, q);
                 for slot in 0..=u16::MAX {
                     let (sym, f, cf) = table.entry(slot);

@@ -92,13 +92,19 @@ struct DecodeTable {
     bit8_thr: u32,
 }
 
+/// `N` zeros on the heap, if they can be had.
+fn zeroed_box<T: Copy + Default, const N: usize>() -> Option<Box<[T; N]>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(N).ok()?;
+    v.resize(N, T::default());
+    v.into_boxed_slice().try_into().ok()
+}
+
 impl DecodeTable {
-    fn build(m: &Model) -> Self {
-        let mut sym_lo: Box<[u8; 65536]> = vec![0u8; 65536]
-            .into_boxed_slice()
-            .try_into()
-            .expect("65536 bytes");
-        let mut params = Box::new([0u32; 512]);
+    /// `None` where the table cannot be allocated.
+    fn build(m: &Model) -> Option<Self> {
+        let mut sym_lo = zeroed_box::<u8, 65536>()?;
+        let mut params = zeroed_box::<u32, 512>()?;
         for s in 0..(1u32 << (m.eab + 1)) {
             let (f, cf) = m.forward(s as u16);
             params[s as usize] = (f << 16) | cf;
@@ -106,11 +112,11 @@ impl DecodeTable {
             sym_lo[cf as usize..end as usize].fill(s as u8);
         }
         sym_lo[0] = m.inverse_exact(0) as u8;
-        Self {
+        Some(Self {
             sym_lo,
             params,
             bit8_thr: m.thr[9],
-        }
+        })
     }
 
     #[inline(always)]
@@ -143,9 +149,17 @@ impl Model {
         }
     }
 
+    /// The model's table, built on first use; `None` where it cannot be
+    /// allocated, which the next call tries again.
     #[inline]
-    fn decode_table(&self) -> &DecodeTable {
-        self.decode.get_or_init(|| DecodeTable::build(self))
+    fn decode_table(&self) -> Option<&DecodeTable> {
+        self.decode.get().or_else(|| self.build_decode_table())
+    }
+
+    #[cold]
+    fn build_decode_table(&self) -> Option<&DecodeTable> {
+        let built = DecodeTable::build(self)?;
+        Some(self.decode.get_or_init(|| built))
     }
 
     /// The 65536-entry inverse table. Filled from the forward intervals
@@ -796,7 +810,8 @@ pub fn decode_lanes_fast(
         .try_reserve_exact(total_cap)
         .map_err(|_| DecodeError::OutOfMemory)?;
     symbols.resize(total_cap, 0u16);
-    let mut lanes = fast_lanes::<LANES>(alphabet_bits, target);
+    let table = model(0, 0).decode_table().ok_or(DecodeError::OutOfMemory)?;
+    let mut lanes = fast_lanes::<LANES>(alphabet_bits, target, table);
     let lanes = &mut lanes[..n];
     let out = &mut Out::<LANES> {
         symbols: &mut symbols,
@@ -845,7 +860,7 @@ fn records_fast<const OUT: u8>(
     records: &mut [u8],
 ) -> Option<(usize, u64)> {
     let (n, per) = (alphabet_bits.len(), usize::from(OUT));
-    let mut lanes = fast_lanes::<OUT>(alphabet_bits, target);
+    let mut lanes = fast_lanes::<OUT>(alphabet_bits, target, model(0, 0).decode_table()?);
     let out = &mut Out::<OUT> {
         symbols: &mut [],
         records,
@@ -886,8 +901,11 @@ impl<const OUT: u8> Out<'_, OUT> {
     }
 }
 
-fn fast_lanes<const OUT: u8>(alphabet_bits: &[u8], target: usize) -> [FastLane; MAX_LANES] {
-    let t0 = model(0, 0).decode_table();
+fn fast_lanes<const OUT: u8>(
+    alphabet_bits: &[u8],
+    target: usize,
+    table: &'static DecodeTable,
+) -> [FastLane; MAX_LANES] {
     std::array::from_fn(|i| FastLane {
         p1: 0,
         in_rem: 0,
@@ -897,7 +915,7 @@ fn fast_lanes<const OUT: u8>(alphabet_bits: &[u8], target: usize) -> [FastLane; 
             LANES => i * target,
             _ => i * usize::from(OUT),
         },
-        table: t0,
+        table,
         nbytes: 0,
         nfrags: 0,
         final_state: 0,
@@ -1167,7 +1185,9 @@ fn fast_phase1_hdr(i: usize, ln: &mut FastLane, target: u32) -> Result<(), Decod
         HDR1 => {
             if ln.ib_full {
                 ln.ib_full = false;
-                ln.table = model(ln.eab, ln.q).decode_table();
+                ln.table = model(ln.eab, ln.q)
+                    .decode_table()
+                    .ok_or(DecodeError::OutOfMemory)?;
                 if ln.hdr3 {
                     ln.in_rem = ln.ib as u32;
                     ln.state = HDR2;
@@ -1330,7 +1350,7 @@ mod tests {
                     let s = m.inverse(cf as u16);
                     assert_eq!(s, m.inverse_exact(cf as u16), "eab {eab} q {q} cf {cf}");
                     assert_eq!(s, m.inverse_fast(cf as u16));
-                    let (sym, freq, cf_base) = m.decode_table().entry(cf as u16);
+                    let (sym, freq, cf_base) = m.decode_table().unwrap().entry(cf as u16);
                     assert_eq!(sym, s);
                     let (f, c) = m.forward(s);
                     assert_eq!((freq, cf_base), (f, c));
@@ -1473,7 +1493,8 @@ mod tests {
 
     #[test]
     fn records_refuse_a_symbol_from_slot_0() {
-        let mut lanes = fast_lanes::<RECORDS1>(&[7], 2);
+        let table = model(0, 0).decode_table().unwrap();
+        let mut lanes = fast_lanes::<RECORDS1>(&[7], 2, table);
         let out = &mut Out::<RECORDS1> {
             symbols: &mut [],
             records: &mut [0; 2],

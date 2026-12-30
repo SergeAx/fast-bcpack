@@ -564,7 +564,7 @@ mod tests {
         }
         for eab in 0..9u8 {
             for q in 0..16u8 {
-                let table = model(eab, q).decode_table();
+                let table = model(eab, q).decode_table().unwrap();
                 // Sixteen DRAIN lanes, one slot each; slot 0 is left to the scalar step.
                 for first in (16..=0x10000u32).step_by(16) {
                     let mut s = Lanes::new(&[8; 16], 2);
