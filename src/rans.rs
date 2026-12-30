@@ -33,8 +33,13 @@ use std::sync::OnceLock;
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 mod lanes;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+mod neon;
 
 /// Room past the records for the whole-vector stores of the last one.
 pub(crate) const RECORD_SLACK: usize = 32;
@@ -1231,8 +1236,8 @@ fn transition(i: usize, ln: &mut FastLane, x: u32) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// [`decode_lanes_fast`] with the lanes in AVX2 vectors where the CPU has
-/// them; same output and errors.
+/// [`decode_lanes_fast`] with the lanes in AVX2 or NEON vectors where the CPU
+/// has them; same output and errors.
 pub fn decode_lanes_simd(
     data: &[u8],
     alphabet_bits: &[u8],
@@ -1242,6 +1247,13 @@ pub fn decode_lanes_simd(
     if avx2::available() {
         // SAFETY: the CPU has the features `avx2::decode` is built for.
         if let Some(out) = unsafe { avx2::decode(data, alphabet_bits, target) } {
+            return Ok(out);
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    if neon::available() {
+        // SAFETY: NEON is part of the aarch64 baseline.
+        if let Some(out) = unsafe { neon::decode(data, alphabet_bits, target) } {
             return Ok(out);
         }
     }
@@ -1277,15 +1289,16 @@ pub(crate) fn decode_records(
     records.try_reserve_exact(len).ok()?;
     records.resize(len, 0);
     #[cfg(target_arch = "x86_64")]
-    let decoded = if avx2::available() {
+    if avx2::available() {
         // SAFETY: the CPU has the features `avx2::decode_records` is built for.
-        unsafe { avx2::decode_records(data, alphabet_bits, target, per, records) }
-    } else {
-        decode_records_fast(data, alphabet_bits, target, per, records)
-    };
-    #[cfg(not(target_arch = "x86_64"))]
-    let decoded = decode_records_fast(data, alphabet_bits, target, per, records);
-    decoded
+        return unsafe { avx2::decode_records(data, alphabet_bits, target, per, records) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    if neon::available() {
+        // SAFETY: NEON is part of the aarch64 baseline.
+        return unsafe { neon::decode_records(data, alphabet_bits, target, per, records) };
+    }
+    decode_records_fast(data, alphabet_bits, target, per, records)
 }
 
 /// Decode lanes from a byte slice. The stream carries no length, and the
@@ -1357,6 +1370,16 @@ mod tests {
                         // SAFETY: the CPU has the features, checked just above.
                         let want = unsafe {
                             avx2::decode_records(input, ab, blocks * per, per, &mut vector)
+                        };
+                        assert_eq!(got, want, "{at}");
+                        assert!(got.is_none() || records == vector, "{at}");
+                    }
+                    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+                    {
+                        let mut vector = record_buffer(mode, blocks);
+                        // SAFETY: NEON is part of the aarch64 baseline.
+                        let want = unsafe {
+                            neon::decode_records(input, ab, blocks * per, per, &mut vector)
                         };
                         assert_eq!(got, want, "{at}");
                         assert!(got.is_none() || records == vector, "{at}");

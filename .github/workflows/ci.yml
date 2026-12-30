@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # x86-64 runners take the AVX2 path; macOS runners are ARM and take only the scalar one.
+        # x86-64 runners take the AVX2 path; macOS runners are ARM and take the NEON one.
         os: [ubuntu-latest, windows-latest, macos-latest]
         rust: [stable, "1.88"]
     runs-on: ${{ matrix.os }}

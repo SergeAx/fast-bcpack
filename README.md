@@ -25,7 +25,7 @@ fast_bcpack::decode(7, &chunk, &mut blocks, &tables)?; // BC number: 1-5, 6 (BC6
 
 `decode` writes the blocks straight into that buffer and leaves it untouched on an error. Each thread keeps its working buffer between calls, up to 8 MiB, so a thread decodes a chunk no larger than one it decoded before without allocating.
 
-On x86-64 the decoder selects AVX2 at run time when supported. If you want to compare the scalar lane decoder on the same CPU, run your benchmark again with `--features fast-bcpack/force-scalar`. This opt-in feature disables the AVX2 lane decoder. Both paths still decode records, and BC7 packing can still use BMI2. It leaves the CPU features available to the rest of the process unchanged. Cargo unifies features, so all users of this version in the build share the selection.
+On x86-64 the decoder selects AVX2 at run time when supported; on aarch64 it uses NEON, which every such CPU has. If you want to compare the scalar lane decoder on the same CPU, run your benchmark again with `--features fast-bcpack/force-scalar`. This opt-in feature disables the AVX2 and NEON lane decoders. Both paths still decode records, and BC7 packing can still use BMI2. It leaves the CPU features available to the rest of the process unchanged. Cargo unifies features, so all users of this version in the build share the selection.
 
 The file has no BC2 tables. Ports keep them apart, as a rank table and a dictionary, and `with_bc2` takes them in that shape:
 
@@ -57,11 +57,13 @@ Throughput is of decoded bytes, the median of three interleaved runs. In other s
 
 The gains come from:
 
-- stepping all 16 rANS lanes at once in AVX2 vectors, falling back to the scalar decoder for anything unusual and on CPUs without AVX2;
+- stepping all 16 rANS lanes at once in AVX2 or NEON vectors, falling back to the scalar decoder for anything unusual and on CPUs with neither;
 - writing each decoded symbol straight into a record per block, instead of lane arrays that are gathered back later;
 - rebuilding blocks a word at a time: BC1 endpoints and pixels, BC3/BC4/BC5 half-blocks, BC6H index predictors, BC7 endpoint rows and index sets.
 
 That sample has no BC2. On synthetic chunks BC2 decodes as fast as BC3: `cargo run --release --example synth_bench` times every format, with no game data.
+
+On an Apple M1 Pro the NEON decoder makes whole chunks of that benchmark decode 1.8 to 3.5 times as fast as the scalar one (`--features force-scalar`): BC1 and BC4 up to 2.7 times, BC2 3.5, BC3 and BC5 3.0, BC6H 2.5 and BC7 2.2.
 
 ## Status
 

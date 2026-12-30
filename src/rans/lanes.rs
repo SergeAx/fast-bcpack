@@ -14,6 +14,14 @@ use std::sync::OnceLock;
 
 pub(super) const SEGMENTS: usize = 10;
 
+/// AVX2 compares u16 only as signed, so it takes the segment starts with the
+/// top bit flipped; NEON compares them as they are.
+const START_FLIP: u16 = if cfg!(target_arch = "x86_64") {
+    0x8000
+} else {
+    0
+};
+
 /// A model as segments: segment 0 is symbol 0 alone in slots `1..start[1]`
 /// (slot 0 is never coded), segment b > 0 the symbols of bit length b, each
 /// `freq[b]` slots wide.
@@ -71,10 +79,10 @@ impl Segments {
         }
     }
 
-    /// Segment starts 1-9 for the vector search: `start - 1` with the top bit
-    /// flipped for signed compares (0x7fff for a segment the model lacks).
+    /// Segment starts 1-9 for the vector search: `start - 1` (0xffff, which no
+    /// slot is above, for a segment the model lacks) through [`START_FLIP`].
     fn starts(&self) -> [u16; SEGMENTS - 1] {
-        std::array::from_fn(|k| (self.start[k + 1] - 1) as u16 ^ 0x8000)
+        std::array::from_fn(|k| (self.start[k + 1] - 1) as u16 ^ START_FLIP)
     }
 }
 
@@ -142,7 +150,7 @@ impl Lanes {
             out_rem: V32::default(),
             out: V32::default(),
             nbytes: [0; MAX_LANES],
-            starts: [V16([0x7fff; 16]); SEGMENTS - 1],
+            starts: [V16([0xffff ^ START_FLIP; 16]); SEGMENTS - 1],
             freqs: [V16([0; 16]); SEGMENTS],
             magic: [V16([0; 16]); SEGMENTS],
             seg: [segments(0, 0); MAX_LANES],

@@ -104,9 +104,9 @@ Without them, `decode(2, ...)` returns an error.
 - **`dst` on error.** It is left untouched; it never holds part of the output.
 - **Errors.** The text differs, still prefixed `BCPack: `, and `Error` is not `Copy`.
 - **CPU.** The AVX2 decoder runs when the CPU has AVX2, BMI1, POPCNT and LZCNT, detected at run time. Older
-  CPUs get the same output from the scalar decoder. BC7 blocks are packed with BMI2 `pext` and `pdep` where the
-  CPU has BMI2 and runs them in hardware, which AMD and Hygon CPUs before family 19h (Zen 3) do not; the output
-  is the same either way.
+  CPUs get the same output from the scalar decoder. On aarch64 the NEON decoder always runs. BC7 blocks are
+  packed with BMI2 `pext` and `pdep` where the CPU has BMI2 and runs them in hardware, which AMD and Hygon CPUs
+  before family 19h (Zen 3) do not; the output is the same either way.
 - **Threads.** `Tables` is `Send + Sync`: build it once and share it, as before.
 
 ## Credit
