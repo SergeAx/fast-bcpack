@@ -8,23 +8,19 @@
 //! one vector step, a u16 a lane (the state as two halves), and a lane that
 //! reads a header byte or ends its fragment steps on its own. Symbols come
 //! out of the slots one row per lockstep release: every 8 rows are transposed
-//! into the lanes, or each row goes into one record per block.
-//!
-//! The symbol search uses no table: a model's segment b > 0 holds the 2^(b-1)
-//! symbols of bit length b at equal frequency, so the segment of a slot is the
-//! count of segment starts at or below it, and the symbol inside it a division,
-//! done as a multiply by the reciprocal and one correction.
+//! into the lanes, or each row goes into one record per block. The symbol
+//! search is the one [`super::lanes`] describes.
 //!
 //! Every error, and every input outside the checked range, returns `None`: the
 //! caller then runs the scalar decoder, which reports the exact error.
 #![warn(unsafe_op_in_unsafe_fn)]
 
+use super::lanes::{Lanes, KEEP, SEGMENTS, V16, V32};
 use super::{
-    is_legal_end_state, model, LaneOutput, LaneStats, DRAIN, FEED_WINDOW, HDR0, HDR1, HDR2, IDLE,
-    L, LANES, MAX_LANES, PROC, RECORDS1, RECORDS2, RECORD_SLACK,
+    is_legal_end_state, LaneOutput, LaneStats, FEED_WINDOW, LANES, MAX_LANES, RECORDS1, RECORDS2,
+    RECORD_SLACK,
 };
 use std::arch::x86_64::*;
-use std::sync::OnceLock;
 
 pub fn available() -> bool {
     !cfg!(feature = "force-scalar")
@@ -33,89 +29,6 @@ pub fn available() -> bool {
         && is_x86_feature_detected!("popcnt")
         && is_x86_feature_detected!("lzcnt")
 }
-
-const SEGMENTS: usize = 10;
-
-/// A model as segments: segment 0 is symbol 0 alone in slots `1..start[1]`
-/// (slot 0 is never coded), segment b > 0 the symbols of bit length b, each
-/// `freq[b]` slots wide.
-struct Segments {
-    eab: u8,
-    q: u8,
-    start: [u32; SEGMENTS + 1],
-    freq: [u32; SEGMENTS],
-}
-
-impl Segments {
-    fn build(eab: u8, q: u8) -> Segments {
-        let m = model(eab, q);
-        let used = usize::from(eab) + 2;
-        let mut start = [0x10000; SEGMENTS + 1];
-        start[0] = 1;
-        for b in 1..used {
-            start[b] = u32::from(m.base[b]);
-        }
-        let mut freq = [0; SEGMENTS];
-        for b in 0..used {
-            freq[b] = (start[b + 1] - start[b]) >> b.saturating_sub(1);
-        }
-        Segments {
-            eab,
-            q,
-            start,
-            freq,
-        }
-    }
-
-    /// `(symbol, frequency, cumulative frequency)` of a slot, as
-    /// [`super::DecodeTable::entry`] gives it.
-    fn entry(&self, slot: u16) -> (u32, u32, u32) {
-        if slot == 0 {
-            let (sym, f, cf) = model(self.eab, self.q).decode_table().entry(0);
-            return (sym.into(), f, cf);
-        }
-        let slot = u32::from(slot);
-        let b = (1..SEGMENTS).filter(|&b| self.start[b] <= slot).count();
-        let q = (slot - self.start[b]) / self.freq[b];
-        (
-            (1 << b >> 1) + q,
-            self.freq[b],
-            self.start[b] + q * self.freq[b],
-        )
-    }
-
-    /// `65536 / freq`, at most 0xffff: `mulhi(offset, magic)` is the quotient
-    /// or one less.
-    fn magic(&self, b: usize) -> u16 {
-        match self.freq[b] {
-            0 => 0,
-            f => (0x10000 / f).min(0xffff) as u16,
-        }
-    }
-
-    /// Segment starts 1-9 for the vector search: `start - 1` with the top bit
-    /// flipped for signed compares (0x7fff for a segment the model lacks).
-    fn starts(&self) -> [u16; SEGMENTS - 1] {
-        std::array::from_fn(|k| (self.start[k + 1] - 1) as u16 ^ 0x8000)
-    }
-}
-
-fn segments(eab: u8, q: u8) -> &'static Segments {
-    static ALL: OnceLock<Vec<Segments>> = OnceLock::new();
-    &ALL.get_or_init(|| {
-        (0..9u8)
-            .flat_map(|e| (0..16u8).map(move |q| Segments::build(e, q)))
-            .collect()
-    })[usize::from(eab) * 16 + usize::from(q)]
-}
-
-#[repr(C, align(32))]
-#[derive(Clone, Copy, Default)]
-struct V32([u32; 16]);
-
-#[repr(C, align(32))]
-#[derive(Clone, Copy)]
-struct V16([u16; 16]);
 
 /// Per 8-bit mask, how many of its bits lie below each bit.
 const PREFIX: [[u8; 8]; 256] = {
@@ -176,233 +89,6 @@ fn expand(m: u32, h: usize) -> __m256i {
         _mm256_setr_epi32(256, 512, 1024, 2048, 4096, 8192, 16384, 32768)
     };
     _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(m as i32), bits), bits)
-}
-
-struct Lanes {
-    x: V32,
-    ib: V32,
-    in_rem: V32,
-    out_rem: V32,
-    /// The symbol a full lane holds for its slot.
-    out: V32,
-    nbytes: V32,
-    /// Per segment 1-9, [`Segments::starts`] of each lane's model.
-    starts: [V16; SEGMENTS - 1],
-    /// Per segment, each lane's symbol frequency and [`Segments::magic`].
-    freqs: [V16; SEGMENTS],
-    magic: [V16; SEGMENTS],
-    seg: [&'static Segments; MAX_LANES],
-    state: [u8; MAX_LANES],
-    ab: [u8; MAX_LANES],
-    eab: [u8; MAX_LANES],
-    q: [u8; MAX_LANES],
-    nfrags: [u32; MAX_LANES],
-    final_state: [u32; MAX_LANES],
-    hdr3: u32,
-    flush: u32,
-    go: u32,
-    done: u32,
-    ib_full: u32,
-    needs: u32,
-    full: u32,
-    in_proc: u32,
-    in_drain: u32,
-    pending: u32,
-    state_sum: u32,
-    target: u32,
-    lanes: usize,
-    allow_slot0: bool,
-}
-
-impl Lanes {
-    fn new(alphabet_bits: &[u8], target: u32) -> Lanes {
-        let n = alphabet_bits.len();
-        let mut s = Lanes {
-            x: V32::default(),
-            ib: V32::default(),
-            in_rem: V32::default(),
-            out_rem: V32::default(),
-            out: V32::default(),
-            nbytes: V32::default(),
-            starts: [V16([0x7fff; 16]); SEGMENTS - 1],
-            freqs: [V16([0; 16]); SEGMENTS],
-            magic: [V16([0; 16]); SEGMENTS],
-            seg: [segments(0, 0); MAX_LANES],
-            state: [IDLE; MAX_LANES],
-            ab: [0; MAX_LANES],
-            eab: [0; MAX_LANES],
-            q: [0; MAX_LANES],
-            nfrags: [0; MAX_LANES],
-            final_state: [0; MAX_LANES],
-            hdr3: 0,
-            flush: 0,
-            go: (1 << n) - 1,
-            done: 0,
-            ib_full: 0,
-            needs: 0,
-            full: 0,
-            in_proc: 0,
-            in_drain: 0,
-            pending: (1 << n) - 1,
-            state_sum: 0,
-            target,
-            lanes: n,
-            allow_slot0: true,
-        };
-        s.ab[..n].copy_from_slice(alphabet_bits);
-        s
-    }
-
-    fn set_model(&mut self, j: usize, eab: u8, q: u8) {
-        let s = segments(eab, q);
-        self.seg[j] = s;
-        for (k, v) in s.starts().into_iter().enumerate() {
-            self.starts[k].0[j] = v;
-        }
-        for b in 0..SEGMENTS {
-            self.freqs[b].0[j] = s.freq[b] as u16;
-            self.magic[b].0[j] = s.magic(b);
-        }
-    }
-
-    fn need_byte(&self, j: usize) -> bool {
-        self.ib_full >> j & 1 == 0
-            && match self.state[j] {
-                HDR0 | HDR1 | HDR2 => true,
-                PROC => self.in_rem.0[j] > 0,
-                _ => false,
-            }
-    }
-
-    /// Phase 1 of lane `j`, as the scalar decoder runs it; `None` on an error.
-    fn step_one(&mut self, j: usize) -> Option<()> {
-        let bit = 1u32 << j;
-        let old = self.state[j];
-        match old {
-            PROC | DRAIN => {
-                let p1 = self.x.0[j];
-                // An unstalled PROCESSING lane always has a buffered byte.
-                let take = old == PROC && p1 < L;
-                let x = if take { p1 << 8 | self.ib.0[j] } else { p1 };
-                if take {
-                    self.ib_full &= !bit;
-                    self.in_rem.0[j] -= 1;
-                }
-                self.x.0[j] = x;
-                if x > L && self.out_rem.0[j] != 0 {
-                    if x as u16 == 0 && !self.allow_slot0 {
-                        return None;
-                    }
-                    let (sym, f, cf) = self.seg[j].entry(x as u16);
-                    self.out.0[j] = sym;
-                    self.out_rem.0[j] -= 1;
-                    self.x.0[j] = f
-                        .wrapping_mul(x >> 16)
-                        .wrapping_add(x & 0xffff)
-                        .wrapping_sub(cf);
-                    self.full |= bit;
-                }
-                if old == PROC && self.in_rem.0[j] != 0 {
-                    self.needs |= u32::from(take) << j;
-                    return Some(());
-                }
-                if old == DRAIN && x > L {
-                    return Some(());
-                }
-                if old == DRAIN && self.flush & bit != 0 && !is_legal_end_state(x) {
-                    return None;
-                }
-                self.in_proc &= !bit;
-                self.in_drain &= !bit;
-                if self.out_rem.0[j] == 0 {
-                    self.done |= bit;
-                    self.state[j] = IDLE;
-                    self.final_state[j] = self.x.0[j];
-                } else if old == PROC && x != L {
-                    self.state[j] = DRAIN;
-                    self.in_drain |= bit;
-                } else {
-                    self.state[j] = HDR0;
-                    if self.flush & bit != 0 {
-                        self.x.0[j] = 0;
-                    }
-                }
-            }
-            IDLE => {
-                if self.go & bit != 0 {
-                    self.go &= !bit;
-                    self.state[j] = HDR0;
-                    self.out_rem.0[j] = self.target;
-                    self.x.0[j] = 0;
-                }
-            }
-            HDR0 => {
-                if self.ib_full & bit != 0 {
-                    let b = self.ib.0[j] as u8;
-                    self.ib_full &= !bit;
-                    self.in_rem.0[j] = 0;
-                    self.state[j] = HDR1;
-                    self.q[j] = b & 15;
-                    self.hdr3 = self.hdr3 & !bit | u32::from(b >> 5 & 1) << j;
-                    self.flush = self.flush & !bit | u32::from(b >> 4 & 1) << j;
-                    let e = (i32::from(self.ab[j]) - i32::from(b >> 6)) & 15;
-                    self.nfrags[j] += 1;
-                    if e > 8 {
-                        return None;
-                    }
-                    self.eab[j] = e as u8;
-                }
-            }
-            HDR1 => {
-                if self.ib_full & bit != 0 {
-                    self.ib_full &= !bit;
-                    self.set_model(j, self.eab[j], self.q[j]);
-                    let b = self.ib.0[j];
-                    if self.hdr3 & bit != 0 {
-                        self.in_rem.0[j] = b;
-                        self.state[j] = HDR2;
-                    } else {
-                        self.in_rem.0[j] = b + 1;
-                        self.state[j] = PROC;
-                        self.in_proc |= bit;
-                    }
-                }
-            }
-            _ => {
-                if self.ib_full & bit != 0 {
-                    self.ib_full &= !bit;
-                    self.in_rem.0[j] = (self.ib.0[j] << 8 | self.in_rem.0[j] & 0xff) + 257;
-                    self.state[j] = PROC;
-                    self.in_proc |= bit;
-                }
-            }
-        }
-        self.state_sum = self.state_sum - u32::from(old) + u32::from(self.state[j]);
-        if self.done & bit != 0 && self.full & bit == 0 {
-            self.pending &= !bit;
-        }
-        self.needs |= u32::from(self.need_byte(j)) << j;
-        Some(())
-    }
-
-    /// [`Lanes::step_one`] for each lane in `lanes`, with `out_rem` rebuilt
-    /// first: a running lane has decoded `row` symbols, one more if its slot
-    /// holds one, and one more if it is full.
-    #[cold]
-    #[inline(never)]
-    fn step_lanes(&mut self, mut lanes: u32, row: u32, slots: u32) -> Option<()> {
-        for j in 0..self.lanes {
-            self.out_rem.0[j] = self
-                .target
-                .wrapping_sub(row + (slots >> j & 1) + (self.full >> j & 1));
-        }
-        while lanes != 0 {
-            let j = lanes.trailing_zeros() as usize;
-            lanes &= lanes - 1;
-            self.step_one(j)?;
-        }
-        Some(())
-    }
 }
 
 /// What the feed and the vector step change every clock, in registers, a u16
@@ -726,29 +412,6 @@ pub unsafe fn decode_records(
     }
 }
 
-/// Per 8-bit mask, its lowest `k` set bits, for each `k` up to 8.
-const KEEP: [[u8; 9]; 256] = {
-    let mut t = [[0u8; 9]; 256];
-    let mut m = 0;
-    while m < 256 {
-        let (mut j, mut k, mut kept) = (0, 1, 0u8);
-        while j < 8 {
-            if m >> j & 1 == 1 {
-                kept |= 1 << j;
-                t[m][k] = kept;
-                k += 1;
-            }
-            j += 1;
-        }
-        while k < 9 {
-            t[m][k] = kept;
-            k += 1;
-        }
-        m += 1;
-    }
-    t
-};
-
 /// The clocks of [`decode`], the released rows going to `symbols` (`LANES`)
 /// or to records of one or two symbols a lane.
 #[target_feature(enable = "avx2,bmi1,popcnt,lzcnt")]
@@ -922,6 +585,7 @@ fn run<const OUT: u8>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::model;
     use super::*;
 
     #[test]
@@ -934,23 +598,13 @@ mod tests {
     }
 
     #[test]
-    fn segment_search_matches_the_decode_table_for_every_slot() {
-        let vector = available();
+    fn vector_step_matches_the_decode_table_for_every_slot() {
+        if !available() {
+            return;
+        }
         for eab in 0..9u8 {
             for q in 0..16u8 {
                 let table = model(eab, q).decode_table();
-                let seg = segments(eab, q);
-                for slot in 0..=u16::MAX {
-                    let (sym, f, cf) = table.entry(slot);
-                    assert_eq!(
-                        seg.entry(slot),
-                        (sym.into(), f, cf),
-                        "model {eab}/{q}, slot {slot}"
-                    );
-                }
-                if !vector {
-                    continue;
-                }
                 // Sixteen DRAIN lanes, one slot each; slot 0 is left to the scalar step.
                 for first in (16..=0x10000u32).step_by(16) {
                     let mut s = Lanes::new(&[8; 16], 2);
