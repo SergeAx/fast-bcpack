@@ -1405,6 +1405,69 @@ mod tests {
         }
     }
 
+    /// The vector decoder this CPU runs, without the scalar one to fall back on:
+    /// `None` inside if it refuses the stream, and outside if the CPU has none.
+    fn vector_lanes(data: &[u8], bits: &[u8], target: usize) -> Option<Option<LaneOutput>> {
+        #[cfg(target_arch = "x86_64")]
+        if avx2::available() {
+            // SAFETY: the CPU has the features, checked just above.
+            return Some(unsafe { avx2::decode(data, bits, target) });
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        // SAFETY: NEON is part of the aarch64 baseline.
+        return Some(unsafe { neon::decode(data, bits, target) });
+        #[allow(unreachable_code)]
+        {
+            let _ = (data, bits, target);
+            None
+        }
+    }
+
+    /// The vector decoders keep a fragment's bytes left in a u16 and step a
+    /// lane with more of them on its own.
+    #[test]
+    fn the_vector_decoder_takes_a_fragment_longer_than_a_u16() {
+        use crate::encode::{encode_fragment, encode_lanes, sample_symbol, Fragment, Rng};
+        let mut rng = Rng(0xf4a6);
+        let symbols: Vec<u16> = (0..200_000)
+            .map(|_| sample_symbol(&mut rng, 8, 0))
+            .collect();
+        let fragment = |symbols: &[u16]| Fragment {
+            symbols: symbols.to_vec(),
+            q: 0,
+            z: 0,
+        };
+        // The most symbols whose bytes still fit one fragment.
+        let (mut target, mut too_many) = (1, symbols.len());
+        while too_many - target > 1 {
+            let n = (target + too_many) / 2;
+            if encode_fragment(8, &fragment(&symbols[..n])).is_ok() {
+                target = n;
+            } else {
+                too_many = n;
+            }
+        }
+        let symbols = &symbols[..target];
+        let long = encode_fragment(8, &fragment(symbols)).unwrap();
+        assert!(long.len() - 3 > usize::from(u16::MAX));
+        let bits = [8; MAX_LANES];
+        let lanes: Vec<Vec<Fragment>> = (0..MAX_LANES)
+            .map(|lane| match lane {
+                0 | 11 => vec![fragment(symbols)],
+                _ => symbols.chunks(300).map(fragment).collect(),
+            })
+            .collect();
+        let data = encode_lanes(&bits, &lanes).unwrap();
+        let want = decode_lanes_fast(&data, &bits, target).unwrap();
+        assert_eq!(want.stats[0].bytes as usize, long.len());
+        if let Some(got) = vector_lanes(&data, &bits, target) {
+            assert!(got.expect("the vector decoder refused the stream") == want);
+        }
+        let cut = &data[..data.len() - 1];
+        assert!(decode_lanes_fast(cut, &bits, target).is_err());
+        assert!(vector_lanes(cut, &bits, target).is_none_or(|got| got.is_none()));
+    }
+
     #[test]
     fn records_refuse_a_symbol_from_slot_0() {
         let mut lanes = fast_lanes::<RECORDS1>(&[7], 2);
