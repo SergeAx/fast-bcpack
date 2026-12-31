@@ -1,0 +1,45 @@
+name: Benchmark
+
+# This commit against master on synthetic chunks. Which CPU a runner has is
+# up to GitHub (EPYC 7763 is Zen 3), so several run and each names its own.
+on:
+  push:
+    branches: ["perf/**"]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit, branch or tag to compare with
+        default: origin/master
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: stable
+      - name: Check out the base
+        env:
+          BASE: ${{ inputs.base || 'origin/master' }}
+        run: |
+          git worktree add --detach target/base "$BASE"
+          sed -i '0,/^version = .*/s//version = "0.0.1-base"/' target/base/Cargo.toml
+      - run: cargo build --release --manifest-path tools/ab_bench/Cargo.toml
+      - name: Benchmark
+        run: |
+          {
+            lscpu | grep -E '^(Model name|CPU family|Model):' | sed 's/$/  /'
+            echo
+            taskset -c 1 tools/ab_bench/target/release/ab-bench
+          } | tee -a "$GITHUB_STEP_SUMMARY"

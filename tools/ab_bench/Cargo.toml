@@ -1,0 +1,17 @@
+# Two versions of fast-bcpack in one binary, see src/main.rs.
+[package]
+name = "ab-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+base = { package = "fast-bcpack", path = "../../target/base" }
+work = { package = "fast-bcpack", path = "../.." }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[workspace]
