@@ -42,8 +42,11 @@ pub mod bc6h;
 mod bc6h_layout;
 pub mod bc7;
 pub mod bcn;
+mod bits;
 pub mod encode;
 pub mod format;
+#[cfg(target_arch = "x86_64")]
+mod pext;
 pub mod rans;
 mod table_file;
 pub mod tables;

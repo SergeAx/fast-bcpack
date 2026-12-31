@@ -13,71 +13,19 @@
 //!   as copies of its row 0, which is what they predict.
 //! * Indices: shuffles as tables of 16 split each symbol in its two codes and
 //!   turn a code into the residual.
-//! * Packing: a shuffle puts the endpoint bytes in the block's field order,
-//!   the bytes with p-bits once more behind them, and one `pext` a word drops
-//!   the bits that are not in the block. An index set is one word, a nibble a
-//!   pixel, and one more `pext`.
-//!
-//! AMD and Hygon CPUs before family 19h (Zen 3) run `pext` in microcode; there
-//! [`fast`] is false and the scalar [`super::rebuild`] runs.
+//! * Packing: the endpoint fields are [`Fields`], the bytes with p-bits once
+//!   more behind the others. An index set is one word, a nibble a pixel, and
+//!   one more `pext`.
 #![warn(unsafe_op_in_unsafe_fn)]
 
 use super::{
-    channel_order, control_code, index_residual, kind, Control, Run, State, Tables, ANCHOR_2,
-    ANCHOR_3A, ANCHOR_3B, PARTITION_BITS,
+    channel_order, control_code, index_residual, kind, Control, State, Tables, ANCHOR_2, ANCHOR_3A,
+    ANCHOR_3B, PARTITION_BITS,
 };
+use crate::bits::Run;
+use crate::pext::{Bytes, Fields, ZERO};
 use std::arch::x86_64::*;
 use std::sync::OnceLock;
-
-/// Whether the CPU has the instructions [`assemble_complete`] is built for.
-pub fn available() -> bool {
-    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi2")
-}
-
-/// Whether to rebuild blocks with [`assemble_complete`]: the CPU has it
-/// ([`available`]) and runs `pext` in hardware.
-pub fn fast() -> bool {
-    static FAST: OnceLock<bool> = OnceLock::new();
-    *FAST.get_or_init(|| available() && !microcoded())
-}
-
-/// AMD and Hygon CPUs before family 19h (Zen 1 and Zen 2, Hygon's Dhyana)
-/// run `pext` and `pdep` in microcode.
-fn microcoded() -> bool {
-    // SAFETY: every x86-64 CPU has CPUID leaves 0 and 1.
-    #[allow(unused_unsafe)]
-    let (id, eax) = unsafe { (__cpuid(0), __cpuid(1).eax) };
-    let vendor = [id.ebx, id.edx, id.ecx].map(u32::to_le_bytes);
-    let base = eax >> 8 & 0xf;
-    let family = if base == 0xf {
-        base + (eax >> 20 & 0xff)
-    } else {
-        base
-    };
-    matches!(vendor.as_flattened(), b"AuthenticAMD" | b"HygonGenuine") && family < 0x19
-}
-
-#[repr(C, align(32))]
-#[derive(Clone, Copy, Debug)]
-struct Bytes([u8; 32]);
-
-const ZERO: Bytes = Bytes([0; 32]);
-
-impl Bytes {
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn load(&self) -> __m256i {
-        // SAFETY: 32 aligned bytes.
-        unsafe { _mm256_load_si256(self.0.as_ptr().cast()) }
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn store(&mut self, v: __m256i) {
-        // SAFETY: 32 aligned bytes.
-        unsafe { _mm256_store_si256(self.0.as_mut_ptr().cast(), v) }
-    }
-}
 
 /// A [`State`] as later blocks refer to it.
 #[derive(Clone, Copy)]
@@ -115,14 +63,7 @@ struct Shape {
     ix_keep: Bytes,
     /// Per set, the residual of each index code.
     ix_residual: Bytes,
-    /// The bytes of three words of endpoint fields, in block order, from rows
-    /// 0 and 1 and from row 2.
-    fields: [Bytes; 2],
-    /// The bits of those words that are in the block.
-    field_bits: [u64; 3],
-    /// Where they go: the first in the block's low word, the second from
-    /// there on across both, the third in the high word.
-    field_at: [u32; 3],
+    fields: Fields,
     /// The mode bit, rotation and index selection.
     header: u64,
     partition_at: u32,
@@ -143,9 +84,7 @@ impl Shape {
             fill: ZERO,
             ix_keep: ZERO,
             ix_residual: ZERO,
-            fields: [Bytes([0x80; 32]); 2],
-            field_bits: [0; 3],
-            field_at: [0; 3],
+            fields: Fields::new(&[], 0),
             header: 1 << mode,
             partition_at: mode + 1,
             anchors: subsets - 1,
@@ -201,26 +140,11 @@ impl Shape {
                 add(e / 2 * 8 + e % 2, bit);
             }
         }
-        let (mut word, mut used) = (0, 0);
-        s.field_at[0] = at;
-        for &(byte, bits) in &fields[..count] {
-            if used == 8 || word == 0 && at + bits.count_ones() > 64 {
-                (word, used) = (word + 1, 0);
-                s.field_at[word] = at;
-            }
-            s.fields[byte / 16].0[8 * word + used] = byte as u8 % 16;
-            s.field_bits[word] |= u64::from(bits) << (8 * used);
-            used += 1;
-            at += bits.count_ones();
-        }
-        if word == 0 {
-            // an empty second word may go anywhere inside the low one
-            s.field_at[1] = 1;
-        }
-        debug_assert!(at <= 64 || word > 0);
-        debug_assert!((1..64).contains(&s.field_at[1]));
-        debug_assert!(word < 2 || s.field_at[2] >= 64);
-        s.field_at[2] %= 64;
+        s.fields = Fields::new(&fields[..count], at);
+        at += fields[..count]
+            .iter()
+            .map(|f| f.1.count_ones())
+            .sum::<u32>();
 
         let order: &[usize] = match c.mode {
             4 => &[1, 0],
@@ -332,30 +256,8 @@ fn predict(s: &Shape, r: &[u8; 32], e: &Past, x: &Past) -> (__m256i, __m256i) {
 #[inline]
 #[target_feature(enable = "avx2,bmi2")]
 fn pack(s: &Shape, partition: u8, ep: __m256i, ix: __m256i) -> [u64; 2] {
-    let fields = _mm256_or_si256(
-        _mm256_shuffle_epi8(
-            _mm256_permute4x64_epi64::<0b01_00_01_00>(ep),
-            s.fields[0].load(),
-        ),
-        _mm256_shuffle_epi8(
-            _mm256_permute4x64_epi64::<0b11_10_11_10>(ep),
-            s.fields[1].load(),
-        ),
-    );
-    let low = _mm256_castsi256_si128(fields);
-    let words = [
-        _mm_cvtsi128_si64(low),
-        _mm_extract_epi64::<1>(low),
-        _mm_cvtsi128_si64(_mm256_extracti128_si256::<1>(fields)),
-    ];
-    let field = |k: usize| _pext_u64(words[k] as u64, s.field_bits[k]);
-    let mut block = [
-        s.header | u64::from(partition) << (s.partition_at & 63) | field(0) << (s.field_at[0] & 63),
-        field(2) << (s.field_at[2] & 63),
-    ];
-    let across = field(1);
-    block[0] |= across << (s.field_at[1] & 63);
-    block[1] |= across >> (s.field_at[1].wrapping_neg() & 63);
+    let mut block = [s.header | u64::from(partition) << (s.partition_at & 63), 0];
+    s.fields.put(ep, &mut block);
 
     // Two pixels a byte, then the bytes of each set together.
     let pairs = _mm256_maddubs_epi16(ix, _mm256_set1_epi16(0x1001));
@@ -389,7 +291,7 @@ fn references(r: &[u8; 32]) -> (usize, usize) {
 ///
 /// # Safety
 ///
-/// The CPU must have AVX2 and BMI2 ([`available`]).
+/// The CPU must have AVX2 and BMI2 ([`crate::pext::available`]).
 #[target_feature(enable = "avx2,bmi2")]
 pub(super) unsafe fn assemble_complete(
     out: &mut [u8],
@@ -429,6 +331,7 @@ pub(super) unsafe fn assemble_complete(
 mod tests {
     use super::*;
     use crate::encode::Rng;
+    use crate::pext::available;
 
     fn records(rng: &mut Rng, codes: &[usize], blocks: usize) -> Vec<[u8; 32]> {
         (0..blocks)

@@ -42,6 +42,7 @@
 //! come from the table file (see [`crate::Tables`] and bcpack-rs'
 //! [findings](https://github.com/Ahmet-Dedeler/bcpack-rs/blob/master/docs/findings/bc345-bc7.md)).
 
+use crate::bits::{low_bits, Run};
 use crate::format::{self, Mode, Source, DICTIONARY};
 use crate::rans::{DecodeError, LaneOutput};
 use std::sync::LazyLock;
@@ -305,15 +306,6 @@ fn channel_order(rotation: u8) -> [usize; 4] {
     o
 }
 
-/// The lowest `bits` bits, at most 64.
-const fn low_bits(bits: u32) -> u64 {
-    if bits == 0 {
-        0
-    } else {
-        u64::MAX >> (64 - bits)
-    }
-}
-
 /// Moves a value of one width per byte of a word, the top `n` of the byte's
 /// low `top` bits, together at the word's low end.
 #[derive(Clone, Copy, Debug, Default)]
@@ -341,33 +333,6 @@ impl Squeeze {
         let [a, b, c] = self.rounds;
         let round = |x: u64, (by, lower, moved): (u32, u64, u64)| x & lower | x >> by & moved;
         round(round(round(x >> self.align, a), b), c)
-    }
-}
-
-/// A run of at most 64 bits of a block: where it starts, and the bits it has
-/// in the block's low and high word.
-#[derive(Clone, Copy, Debug, Default)]
-struct Run {
-    at: u32,
-    keep: [u64; 2],
-}
-
-impl Run {
-    fn new(at: u32, bits: u32) -> Run {
-        let keep = u128::from(low_bits(bits)) << at;
-        Run {
-            at,
-            keep: [keep as u64, (keep >> 64) as u64],
-        }
-    }
-
-    /// Writes the low bits of `x`, as many as the run has: rotated to the
-    /// start, those past the low word's end are at the high word's start.
-    #[inline(always)]
-    fn put(&self, x: u64, block: &mut [u64; 2]) {
-        let x = x.rotate_left(self.at);
-        block[0] |= x & self.keep[0];
-        block[1] |= x & self.keep[1];
     }
 }
 
@@ -874,7 +839,7 @@ fn assemble_complete(
     t: &Tables,
 ) -> Option<usize> {
     #[cfg(target_arch = "x86_64")]
-    if avx2::fast() {
+    if crate::pext::fast() {
         // SAFETY: the CPU has the features `avx2::assemble_complete` is built for.
         return unsafe { avx2::assemble_complete(out, record, t) };
     }
