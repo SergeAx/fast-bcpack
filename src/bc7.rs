@@ -47,7 +47,7 @@ use crate::rans::{DecodeError, LaneOutput};
 use std::sync::LazyLock;
 
 #[cfg(target_arch = "x86_64")]
-mod bmi2;
+mod avx2;
 
 /// Subsets per BC7 mode.
 pub const SUBSETS: [u8; 8] = [3, 2, 3, 2, 1, 1, 1, 2];
@@ -739,9 +739,11 @@ pub fn assemble(lanes: &LaneOutput, t: &Tables) -> Rebuilt {
 
 /// [`assemble`] into zeroed `out`, 16 bytes a block.
 pub(crate) fn assemble_into(mut out: Vec<u8>, lanes: &LaneOutput, t: &Tables) -> Rebuilt {
-    if dictionary_complete(t) {
+    // No lane of the format has a symbol wider than a byte.
+    let bytes = lanes.symbols.iter().fold(0, |m, &s| m.max(s)) < 256;
+    if bytes && dictionary_complete(t) {
         let lane: [&[u16]; 16] = std::array::from_fn(|l| lanes.lane(l));
-        let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2]);
+        let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2] as u8);
         if let Some(dictionary_refs) = assemble_complete(&mut out, record, t) {
             return Rebuilt {
                 blocks: out,
@@ -768,7 +770,7 @@ pub(crate) fn assemble_records(records: &[u8], out: &mut [u8], t: &Tables) -> Op
     if records.iter().any(|r| r[31] & 16 != 0 || unknown(r)) {
         return None;
     }
-    assemble_complete(out, |i| records[i].map(u16::from), t)
+    assemble_complete(out, |i| records[i], t)
 }
 
 /// Whether every value of every dictionary entry is known: then no block can
@@ -864,32 +866,24 @@ const fn index_residual(code: i32, bits: usize) -> u16 {
 
 /// [`assemble_tracked`] for a complete dictionary into `out`, block `i`'s
 /// symbols from `record(i)` (lane `l`'s at `2l` and `2l + 1`): the dictionary
-/// references, or `None` at the first block whose control is unknown. Blocks
-/// are packed with BMI2 where the CPU runs it fast.
+/// references, or `None` at the first block whose control is unknown. In
+/// vectors where the CPU has AVX2 and a fast `pext`.
 fn assemble_complete(
     out: &mut [u8],
-    record: impl Fn(usize) -> [u16; 32],
+    record: impl Fn(usize) -> [u8; 32],
     t: &Tables,
 ) -> Option<usize> {
     #[cfg(target_arch = "x86_64")]
-    if bmi2::fast() {
-        // SAFETY: the CPU has the features `bmi2::assemble_complete` is built for.
-        return unsafe { bmi2::assemble_complete(out, record, t) };
+    if avx2::fast() {
+        // SAFETY: the CPU has the features `avx2::assemble_complete` is built for.
+        return unsafe { avx2::assemble_complete(out, record, t) };
     }
-    let all = &*PACKINGS;
-    rebuild(out, record, t, |c, st, block| {
-        *block = all[kind(c)].pack(c.partition, st);
-    })
+    rebuild(out, record, t)
 }
 
-/// [`assemble_complete`] with blocks packed by `pack`.
-#[inline(always)]
-fn rebuild(
-    out: &mut [u8],
-    record: impl Fn(usize) -> [u16; 32],
-    t: &Tables,
-    pack: impl Fn(Control, &State, &mut [u8; 16]),
-) -> Option<usize> {
+/// [`assemble_complete`] for any CPU.
+fn rebuild(out: &mut [u8], record: impl Fn(usize) -> [u8; 32], t: &Tables) -> Option<usize> {
+    let packings = &*PACKINGS;
     // References reach back at most 255 blocks: a 256-slot ring. While block
     // i < 255 is rebuilt, its slots past i hold the dictionary entries that
     // stand for the blocks before the chunk (entry k for block -1 - k).
@@ -903,7 +897,7 @@ fn rebuild(
     let zero = State::default();
     let mut dict_refs = 0usize;
     for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let r = record(i);
+        let r = record(i).map(u16::from);
         let (er, xr) = format::references(
             format::interleave(r[0], r[1]),
             format::interleave(r[2], r[3]),
@@ -956,7 +950,7 @@ fn rebuild(
             const TOPS: u128 = 0x0808_0808_0808_0808_0808_0808_0808_0808;
             st.ix[set] = (((base & !TOPS) + (res & !TOPS)) ^ ((base ^ res) & TOPS)).to_le_bytes();
         }
-        pack(c, &st, block);
+        *block = packings[kind(c)].pack(c.partition, &st);
         hist[i & 255] = st;
     }
     Some(dict_refs)
@@ -1184,7 +1178,7 @@ mod tests {
             unknown.symbols[15 * target + 2 * (blocks - 1)] = (free & 31) as u16;
             unknown.symbols[15 * target + 2 * (blocks - 1) + 1] = (free >> 5) as u16;
             let lane: [&[u16]; 16] = std::array::from_fn(|l| unknown.lane(l));
-            let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2]);
+            let record = |i: usize| std::array::from_fn(|k| lane[k / 2][2 * i + k % 2] as u8);
             assert!(assemble_complete(&mut vec![0; blocks * 16], record, t).is_none());
             assert_eq!(
                 assemble(&unknown, t).blocks,
