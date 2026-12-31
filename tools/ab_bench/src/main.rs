@@ -13,6 +13,7 @@
 //! sed -i '0,/^version = .*/s//version = "0.0.1-base"/' target/base/Cargo.toml
 //! cargo run --release --manifest-path tools/ab_bench/Cargo.toml
 //! ```
+use base::encode::Fragment;
 use base::format::Mode;
 use std::time::Instant;
 
@@ -22,6 +23,23 @@ const ROUNDS: usize = 60;
 fn median(mut times: Vec<f64>) -> f64 {
     times.sort_by(f64::total_cmp);
     times[times.len() / 2]
+}
+
+/// A BC6H chunk whose blocks all have mode `m`: random modes, as the other
+/// chunk has, are the worst case of a decoder that branches on them.
+fn bc6h_of_mode(m: u16, fragment: usize, tables: &base::Tables) -> Vec<u8> {
+    let mut lanes = base::encode::synthetic(Mode::Bc6h, 7, BLOCKS, fragment, tables).1;
+    lanes[15].iter_mut().step_by(2).for_each(|s| *s = m);
+    let fragments = |symbols: &Vec<u16>| {
+        let part = |s: &[u16]| Fragment {
+            symbols: s.to_vec(),
+            q: 7,
+            z: 0,
+        };
+        symbols.chunks(fragment).map(part).collect()
+    };
+    let lanes: Vec<Vec<Fragment>> = lanes.iter().map(fragments).collect();
+    base::encode::encode_lanes(Mode::Bc6h.alphabet_bits(), &lanes).unwrap()
 }
 
 fn main() {
@@ -37,6 +55,7 @@ fn main() {
                 ("bc7, modes 1 and 6", &[1, 6]),
                 ("bc7, modes 4 and 5", &[4, 5]),
             ],
+            Mode::Bc6h => &[("bc6h, all modes", &[])],
             _ => &[(mode.name(), &[])],
         };
         for &(name, modes) in choices {
@@ -49,6 +68,12 @@ fn main() {
                 let size = BLOCKS * mode.block_bytes();
                 cases.push((name, fragment, k as u8 + 1, size, stream));
             }
+        }
+    }
+    for (name, m) in [("bc6h, mode 2", 2), ("bc6h, mode 10", 10)] {
+        for fragment in [4096, 300] {
+            let stream = bc6h_of_mode(m, fragment, &tables);
+            cases.push((name, fragment, 6, BLOCKS * 16, stream));
         }
     }
     println!("| Format | Fragments up to | Base, MB/s | This, MB/s | Ratio |");
