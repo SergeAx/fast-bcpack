@@ -174,12 +174,10 @@ impl Mode {
 /// 1, 3, 5, 7.
 #[inline]
 pub fn interleave(even: u16, odd: u16) -> u8 {
-    let mut out = 0u8;
-    for k in 0..4 {
-        out |= ((even >> k & 1) as u8) << (2 * k);
-        out |= ((odd >> k & 1) as u8) << (2 * k + 1);
-    }
-    out
+    let mut w = u32::from(even & 15) | u32::from(odd & 15) << 8;
+    w = (w | w << 2) & 0x3333;
+    w = (w | w << 1) & 0x5555;
+    (w | w >> 7) as u8
 }
 
 /// A byte split back into its even-bit and odd-bit nibbles (inverse of
