@@ -13,6 +13,9 @@ use crate::{
     rans::{DecodeError, LaneOutput},
 };
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
 fn invalid(msg: impl Into<String>) -> DecodeError {
     DecodeError::Invalid(msg.into())
 }
@@ -145,6 +148,11 @@ pub(crate) fn assemble_records(records: &[u8], out: &mut [u8], tables: &Tables) 
     if !tail.iter().all(defined) {
         return None;
     }
+    #[cfg(target_arch = "x86_64")]
+    if crate::pext::fast() {
+        // SAFETY: the CPU has the features `avx2::rebuild` is built for.
+        return Some(unsafe { avx2::rebuild(out, records, tables) });
+    }
     rebuild(out, |i| records[i], tables).ok()
 }
 
@@ -203,7 +211,7 @@ fn rebuild(
             slot.endpoints = e.as_flattened().try_into().unwrap();
         }
         if let Some(x) = tables.indices[256 - s] {
-            slot.indices = (0..16).fold(0, |acc, p| acc | (x[p] as u64 & 15) << (4 * p));
+            slot.indices = index_nibbles(&x);
         }
     }
     let known = known(tables);
@@ -226,6 +234,11 @@ fn rebuild(
         ring[i & 255] = Predictors { endpoints, indices };
     }
     Ok(dictionary_refs)
+}
+
+/// Index predictors as one 4-bit two's complement nibble a pixel.
+fn index_nibbles(x: &[i16; 16]) -> u64 {
+    (0..16).fold(0, |acc, p| acc | (x[p] as u64 & 15) << (4 * p))
 }
 
 /// A block's predictors as [`rebuild`] keeps them: the endpoints channel by
@@ -325,8 +338,25 @@ const SPREAD: [u16; 256] = {
 const NIBBLE_LOW: u64 = 0x1111_1111_1111_1111;
 const NIBBLE_TOP: u64 = 0x8888_8888_8888_8888;
 
-/// Index predictors plus a block's residuals (lanes 11..15), a nibble each.
+/// Index predictors plus a block's residuals, a nibble each.
 fn add_indices(prior: u64, r: &[u8; 32], wide: bool) -> u64 {
+    let (mut p, mut d) = (prior, index_residuals(r));
+    if !wide {
+        d = d << 1 & !NIBBLE_LOW;
+        p &= !NIBBLE_LOW;
+    }
+    add_residuals(p, d)
+}
+
+/// The sums of the nibbles of two words, modulo 16.
+#[inline(always)]
+fn add_residuals(p: u64, d: u64) -> u64 {
+    ((p & !NIBBLE_TOP) + (d & !NIBBLE_TOP)) ^ ((p ^ d) & NIBBLE_TOP)
+}
+
+/// A block's index residuals (lanes 11..15), a nibble each.
+#[inline(always)]
+fn index_residuals(r: &[u8; 32]) -> u64 {
     let mut x = u64::from_le_bytes(r[22..30].try_into().unwrap());
     // Each byte's even bits to its low nibble and its odd bits to the high one.
     let t = (x ^ x >> 1) & 0x2222_2222_2222_2222;
@@ -336,13 +366,7 @@ fn add_indices(prior: u64, r: &[u8; 32], wide: bool) -> u64 {
     // Rows 0..3 put the odd bits first.
     let swapped = (x >> 4 & 0x0f0f_0f0f_0f0f_0f0f) | (x << 4 & 0xf0f0_f0f0_f0f0_f0f0);
     x = (x & 0xffff << 48) | (swapped & 0xffff_ffff_ffff);
-    let mut d = (x >> 1 & !NIBBLE_TOP) ^ ((x & NIBBLE_LOW) * 15);
-    let mut p = prior;
-    if !wide {
-        d = d << 1 & !NIBBLE_LOW;
-        p &= !NIBBLE_LOW;
-    }
-    ((p & !NIBBLE_TOP) + (d & !NIBBLE_TOP)) ^ ((p ^ d) & NIBBLE_TOP)
+    (x >> 1 & !NIBBLE_TOP) ^ ((x & NIBBLE_LOW) * 15)
 }
 
 /// The index bits of a block in place: each pixel's code in order, without

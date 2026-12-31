@@ -25,7 +25,7 @@ fast_bcpack::decode(7, &chunk, &mut blocks, &tables)?; // BC number: 1-5, 6 (BC6
 
 `decode` writes the blocks straight into that buffer and leaves it untouched on an error. Each thread keeps its working buffer between calls, up to 8 MiB, so a thread decodes a chunk no larger than one it decoded before without allocating.
 
-On x86-64 the decoder selects AVX2 at run time when supported; on aarch64 it uses NEON, which every such CPU has. If you want to compare the scalar lane decoder on the same CPU, run your benchmark again with `--features fast-bcpack/force-scalar`. This opt-in feature disables the AVX2 and NEON lane decoders. Both paths still decode records, and the BC7 block rebuild can still use AVX2 and BMI2. It leaves the CPU features available to the rest of the process unchanged. Cargo unifies features, so all users of this version in the build share the selection.
+On x86-64 the decoder selects AVX2 at run time when supported; on aarch64 it uses NEON, which every such CPU has. If you want to compare the scalar lane decoder on the same CPU, run your benchmark again with `--features fast-bcpack/force-scalar`. This opt-in feature disables the AVX2 and NEON lane decoders. Both paths still decode records, and the BC6H and BC7 block rebuilds can still use AVX2 and BMI2. It leaves the CPU features available to the rest of the process unchanged. Cargo unifies features, so all users of this version in the build share the selection.
 
 The file has no BC2 tables. Ports keep them apart, as a rank table and a dictionary, and `with_bc2` takes them in that shape:
 
@@ -89,7 +89,8 @@ High-level `decode` / `decode_chunk` refuse unknown dependencies. Low-level `ass
 - `src/bcn.rs`: lane symbols to BC3, BC4 and BC5 blocks (pair ranks, BC3 quadrant ranks, 255-entry dictionaries)
 - `src/bc6h.rs`, `src/bc6h_layout.rs`: BC6H reconstruction and public field layouts
 - `src/bc7.rs`: lane symbols to BC7 blocks (control codes, 255-entry dictionary, BC7 block pack/unpack)
-- `src/bc7/avx2.rs`: the same rebuild in AVX2 vectors, for CPUs with a fast `pext` (Intel, and AMD from Zen 3 on)
+- `src/bc6h/avx2.rs`, `src/bc7/avx2.rs`: the same rebuilds in AVX2 vectors, for CPUs with a fast `pext` (Intel, and AMD from Zen 3 on)
+- `src/pext.rs`, `src/bits.rs`: what those two share, and runs of bits in a block
 - `src/encode.rs`: synthetic stream encoder and table file for tests (reverse rANS per fragment, interleaved by replaying the feeder)
 - `src/tables.rs`: generated from `mdu_minirans.v` by `tools/gen_tables.py`
 - `src/table_file.rs`: `Tables::parse`, the format's constant tables from the file ports ship
